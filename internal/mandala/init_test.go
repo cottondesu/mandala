@@ -139,25 +139,39 @@ func TestInitPinsSelectedProjectDirectory(t *testing.T) {
 	}
 }
 
+// TestInitLinkFailureKeepsExistingStateAndRemovesTemp covers both publication
+// orders. When the link is tried after an unsupported native rename, the
+// unsupported result is reported ahead of the link failure.
 func TestInitLinkFailureKeepsExistingStateAndRemovesTemp(t *testing.T) {
-	root := t.TempDir()
-	renameCalls := 0
-	err := initProject(root, newInitState(t), initHooks{
-		link: func(*os.Root, string, string) error { return os.ErrPermission },
-		rename: func(dir *os.Root, name string, temporary os.FileInfo) error {
-			renameCalls++
-			return unsupportedInitRename(dir, name, temporary)
-		},
-	})
-	requireInitDiagnostic(t, err, fmt.Sprintf("mandala: E_IO: cannot publish state.json without replacing: %v\n", os.ErrPermission))
-	var wantCalls int
-	if preferInitRename {
-		wantCalls = 1
+	for _, renameFirst := range []bool{false, true} {
+		name := "link first"
+		if renameFirst {
+			name = "rename first"
+		}
+		t.Run(name, func(t *testing.T) {
+			selectInitPublicationOrder(t, renameFirst)
+			root := t.TempDir()
+			renameCalls := 0
+			err := initProject(root, newInitState(t), initHooks{
+				link: func(*os.Root, string, string) error { return os.ErrPermission },
+				rename: func(dir *os.Root, name string, temporary os.FileInfo) error {
+					renameCalls++
+					return unsupportedInitRename(dir, name, temporary)
+				},
+			})
+			wantCause := os.ErrPermission.Error()
+			wantCalls := 0
+			if renameFirst {
+				wantCause = fmt.Sprintf("%v; %v", errors.ErrUnsupported, os.ErrPermission)
+				wantCalls = 1
+			}
+			requireInitDiagnostic(t, err, fmt.Sprintf("mandala: E_IO: cannot publish state.json without replacing: %s\n", wantCause))
+			if renameCalls != wantCalls {
+				t.Fatalf("rename attempts = %d, want %d", renameCalls, wantCalls)
+			}
+			requireNoInitPublication(t, root)
+		})
 	}
-	if renameCalls != wantCalls {
-		t.Fatalf("rename attempts = %d, want %d", renameCalls, wantCalls)
-	}
-	requireNoInitPublication(t, root)
 }
 
 func TestInitUnexpectedPublicationErrorStops(t *testing.T) {

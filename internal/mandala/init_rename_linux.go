@@ -3,7 +3,6 @@
 package mandala
 
 import (
-	"fmt"
 	"os"
 	"runtime"
 	"syscall"
@@ -12,6 +11,8 @@ import (
 
 // Prefer renameat2 on Linux because filesystems without a link operation
 // may report EPERM for linkat, which is also a genuine permission failure.
+// File systems without RENAME_NOREPLACE answer EINVAL; initRenameFailure
+// classifies that result as unsupported so the hard link is still tried.
 const preferInitRename = true
 
 func renameInitStateNoReplace(dir *os.Root, name string, _ os.FileInfo) error {
@@ -39,7 +40,7 @@ func renameInitStateNoReplace(dir *os.Root, name string, _ os.FileInfo) error {
 	fd := parent.Fd()
 	_, _, errno := syscall.Syscall6(number, fd, uintptr(unsafe.Pointer(from)), fd, uintptr(unsafe.Pointer(to)), renameNoReplace, 0)
 	if errno != 0 {
-		return fmt.Errorf("renameat2: %w", errno)
+		return initRenameFailure(errno)
 	}
 	return nil
 }

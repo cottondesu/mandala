@@ -6,9 +6,15 @@ import (
 	"os"
 )
 
+// initPublicationPrefersRename keeps the platform publication order of the
+// native no-replace rename ahead of the hard link. It is a variable so that
+// tests exercise the fallback from an unsupported rename on every platform.
+var initPublicationPrefersRename = preferInitRename
+
 // publishInitState commits the complete temporary file without replacing a
 // destination. An unsupported operation may advance to the other atomic
-// method. Any other failure ends the attempt.
+// method. Any other failure ends the attempt and reports the unsupported
+// result that led to it alongside its own cause.
 func publishInitState(dir *os.Root, name string, temporary os.FileInfo, hooks initHooks) (committed bool, err error) {
 	link := hooks.link
 	if link == nil {
@@ -31,7 +37,7 @@ func publishInitState(dir *os.Root, name string, temporary os.FileInfo, hooks in
 		{link: true, run: func() error { return link(dir, name, "state.json") }},
 		{run: func() error { return rename(dir, name, temporary) }},
 	}
-	if preferInitRename {
+	if initPublicationPrefersRename {
 		methods[0], methods[1] = methods[1], methods[0]
 	}
 
@@ -58,6 +64,9 @@ func publishInitState(dir *os.Root, name string, temporary os.FileInfo, hooks in
 				unavailable = fmt.Errorf("%w; %w", unavailable, err)
 			}
 		default:
+			if unavailable != nil {
+				return false, fmt.Errorf("cannot publish state.json without replacing: %v; %w", unavailable, err)
+			}
 			return false, fmt.Errorf("cannot publish state.json without replacing: %w", err)
 		}
 	}
