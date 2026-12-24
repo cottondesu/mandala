@@ -215,6 +215,8 @@ State writes use a temporary file in `.mandala`, sync and close it, then replace
 
 `init` never replaces an existing `state.json`: it writes and syncs a temporary file in `.mandala` and publishes it through whichever no-replace method the platform supports — a native rename that refuses to overwrite (`renameat2` with `RENAME_NOREPLACE` on Linux, `FileRenameInformation` without `ReplaceIfExists` on Windows) or a hard link — and when neither method works, as on a file system without hard links, `init` fails with `E_IO` (exit `2`) and publishes no state, removing its temporary file while the created `.mandala` directory and any Git exclude rule already added remain.
 
+A repository exclude file that has more than one name, that is a hard link, is left untouched: `init` fails with `E_IO` (exit `2`) and creates no state. Add the line `.mandala/` to that exclude file yourself, after which `init` succeeds without touching Git metadata.
+
 Mandala detects gaps only among **declared** required leaves. An empty plan has no required gap and exits `0`; that is not proof that the goal was comprehensively decomposed. `done` and `na` are user declarations, not evidence verification. The Go CLI core has no database, network operation, daemon, generated facet, or Agent runtime.
 
 ## CI and releases
