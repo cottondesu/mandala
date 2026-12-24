@@ -85,25 +85,33 @@ func Clean(start, override string) error {
 	} else if err != nil {
 		return fmt.Errorf("inspect project directory: %w", err)
 	}
-	stateDir, err := openMandalaDirectory(root)
+	p, err := openProject(root)
 	if err != nil {
 		return err
 	}
-	defer stateDir.Close()
-	_, err = stateDir.Lstat("state.json")
+	defer p.Close()
+	return p.clean()
+}
+
+// clean removes state.json, and the .mandala directory when that leaves it
+// empty, only through the handles the project opened. When the .mandala entry
+// no longer leads to the state directory that was read, nothing is removed
+// from the project and the command refuses.
+func (p *project) clean() error {
+	_, err := p.dir.Lstat("state.json")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("inspect state: %w", err)
 	}
-	if _, err := loadFromDirectory(stateDir); err != nil {
+	if _, err := loadFromDirectory(p.dir); err != nil {
 		return err
 	}
-	if err := stateDir.Remove("state.json"); err != nil {
+	if err := p.dir.Remove("state.json"); err != nil {
 		return fmt.Errorf("remove state: %w", err)
 	}
-	directory, err := stateDir.Open(".")
+	directory, err := p.dir.Open(".")
 	if err != nil {
 		return fmt.Errorf("inspect project directory after cleanup: %w", err)
 	}
@@ -116,17 +124,12 @@ func Clean(start, override string) error {
 		return fmt.Errorf("close project directory after cleanup: %w", closeErr)
 	}
 	if len(entries) == 0 {
-		project, err := os.OpenRoot(root)
-		if err != nil {
-			return fmt.Errorf("open project for cleanup: %w", err)
-		}
-		defer project.Close()
-		current, err := project.Lstat(".mandala")
-		opened, statErr := stateDir.Stat(".")
+		current, err := p.proj.Lstat(".mandala")
+		opened, statErr := p.dir.Stat(".")
 		if err != nil || statErr != nil || !os.SameFile(current, opened) {
 			return problem("E_STATE_INVALID", "project directory changed during cleanup")
 		}
-		if err := project.Remove(".mandala"); err != nil {
+		if err := p.proj.Remove(".mandala"); err != nil {
 			return fmt.Errorf("remove empty project directory: %w", err)
 		}
 	}

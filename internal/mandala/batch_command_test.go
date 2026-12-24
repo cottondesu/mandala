@@ -634,12 +634,12 @@ func TestBatchSaveCallCount(t *testing.T) {
 		t.Fatal(diagnostics)
 	}
 	saves := 0
-	original := batchSave
-	batchSave = func(dir string, s State) error {
+	original := saveState
+	saveState = func(p *project, s State) error {
 		saves++
-		return original(dir, s)
+		return original(p, s)
 	}
-	t.Cleanup(func() { batchSave = original })
+	t.Cleanup(func() { saveState = original })
 
 	path := writeBatchFile(t, batchDocument(batchMark("alpha", "done")))
 	code, out, diagnostics := runBatchCommand(root, "", "--file", path, "--dry-run")
@@ -677,11 +677,11 @@ func TestBatchSaveErrorPropagation(t *testing.T) {
 	if code, _, diagnostics := runTestCommand(root, "add", "alpha"); code != 0 {
 		t.Fatal(diagnostics)
 	}
-	original := batchSave
-	batchSave = func(dir string, s State) error {
+	original := saveState
+	saveState = func(p *project, s State) error {
 		return problem("E_IO", "injected save failure")
 	}
-	t.Cleanup(func() { batchSave = original })
+	t.Cleanup(func() { saveState = original })
 
 	before := readBatchState(t, root)
 	mtime := batchStateModTime(t, root)

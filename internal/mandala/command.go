@@ -120,7 +120,12 @@ func execute(name string, args []string, start, project string, stdin io.Reader)
 	if err != nil {
 		return "", 0, err
 	}
-	s, err := Load(root)
+	p, err := openProject(root)
+	if err != nil {
+		return "", 0, err
+	}
+	defer p.Close()
+	s, err := p.load()
 	if err != nil {
 		return "", 0, err
 	}
@@ -129,17 +134,17 @@ func execute(name string, args []string, start, project string, stdin io.Reader)
 		if err := s.Add(positional[0], *optional); err != nil {
 			return "", 0, err
 		}
-		return "", 0, Save(root, s)
+		return "", 0, saveState(p, s)
 	case "mark":
 		if err := s.Mark(positional[0], Status(positional[1])); err != nil {
 			return "", 0, err
 		}
-		return "", 0, Save(root, s)
+		return "", 0, saveState(p, s)
 	case "done":
 		if err := s.Mark(positional[0], Done); err != nil {
 			return "", 0, err
 		}
-		return "", 0, Save(root, s)
+		return "", 0, saveState(p, s)
 	case "status":
 		code := 0
 		if s.Counts().RequiredOpen > 0 {

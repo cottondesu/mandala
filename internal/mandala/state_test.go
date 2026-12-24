@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+// saveThroughProject writes s the way the CLI does: through one project
+// handle, opened, saved and closed.
+func saveThroughProject(t *testing.T, root string, s State) error {
+	t.Helper()
+	p, err := openProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	return p.save(s)
+}
+
 func TestProjectRootFindsNearestAncestor(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".mandala"), 0700); err != nil {
@@ -67,7 +79,7 @@ func TestSaveReplacesCompleteJSON(t *testing.T) {
 	if err := s.Add("a", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(root, s); err != nil {
+	if err := saveThroughProject(t, root, s); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := Load(root)
@@ -139,7 +151,7 @@ func TestSaveFailurePreservesExistingState(t *testing.T) {
 	if err := s.Add("bad.nested", false); err == nil {
 		t.Fatal("missing parent accepted")
 	}
-	if err := Save(root, State{SchemaVersion: 1, Goal: "", Cells: []Cell{}}); err == nil {
+	if err := saveThroughProject(t, root, State{SchemaVersion: 1, Goal: "", Cells: []Cell{}}); err == nil {
 		t.Fatal("invalid save accepted")
 	}
 	after, err := os.ReadFile(statePath)
