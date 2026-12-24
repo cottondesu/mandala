@@ -74,15 +74,19 @@ func TestCreateOutputDirNeverOverwritesAndStaysOutsideSource(t *testing.T) {
 
 	// Fresh directory outside the root is created.
 	good := filepath.Join(t.TempDir(), "ev-1")
-	if _, err := createOutputDir(good, root); err != nil {
+	created, err := createOutputDir(good, root)
+	if err != nil {
 		t.Fatalf("createOutputDir fresh: %v", err)
+	}
+	if err := created.Close(); err != nil {
+		t.Fatalf("createOutputDir fresh close: %v", err)
 	}
 	if fi, err := os.Stat(good); err != nil || !fi.IsDir() {
 		t.Fatalf("output dir missing: %v", err)
 	}
 
 	// A rerun to the same directory must fail: earlier evidence is never overwritten.
-	_, err := createOutputDir(good, root)
+	_, err = createOutputDir(good, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("createOutputDir duplicate err = %v, want already-exists rejection", err)
 	}

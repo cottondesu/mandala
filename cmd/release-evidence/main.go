@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 )
@@ -96,15 +95,16 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "release-evidence: %v\n", err)
 		return 1
 	}
-	outDir, err := createOutputDir(cfg.output, root)
+	out, err := createOutputDir(cfg.output, root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "release-evidence: %v\n", err)
 		return 1
 	}
+	defer func() { _ = out.Close() }()
 
 	c := &Collector{
 		RepoRoot:      root,
-		OutputDir:     outDir,
+		Output:        out,
 		Candidate:     strings.ToLower(cfg.candidate),
 		GoPath:        cfg.goPath,
 		ExpectedMinor: expectedMinor,
@@ -118,7 +118,7 @@ func run(args []string) int {
 		return 1
 	}
 	m := c.Manifest()
-	fmt.Fprintf(os.Stdout, "release-evidence: release_status=%s output=%s\n", m.ReleaseStatus, outDir)
+	fmt.Fprintf(os.Stdout, "release-evidence: release_status=%s output=%s\n", m.ReleaseStatus, out.path)
 	for _, reason := range m.BlockedReasons {
 		fmt.Fprintf(os.Stdout, "  blocked: %s\n", reason)
 	}
@@ -145,47 +145,6 @@ func repoRoot(r Runner) (string, error) {
 		return "", errors.New("git rev-parse --show-toplevel returned an empty root")
 	}
 	return filepath.Clean(root), nil
-}
-
-// createOutputDir makes the evidence directory. The final component is created
-// with os.Mkdir only, so a rerun can never overwrite previous evidence, and it
-// must live outside the source root.
-func createOutputDir(path, repoRoot string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	root, err := filepath.Abs(repoRoot)
-	if err != nil {
-		return "", err
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", err
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
-	if err != nil {
-		return "", fmt.Errorf("output parent must already exist: %w", err)
-	}
-	abs = filepath.Join(parent, filepath.Base(abs))
-	compareRoot, compareOutput := root, abs
-	if runtime.GOOS == "windows" {
-		compareRoot, compareOutput = strings.ToLower(root), strings.ToLower(abs)
-	}
-	rel, err := filepath.Rel(compareRoot, compareOutput)
-	if err != nil && (runtime.GOOS != "windows" || strings.EqualFold(filepath.VolumeName(compareRoot), filepath.VolumeName(compareOutput))) {
-		return "", err
-	}
-	if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) {
-		return "", fmt.Errorf("-output %s is inside the source root %s; evidence must be written outside it", abs, root)
-	}
-	if err := os.Mkdir(abs, 0o755); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("-output %s already exists; earlier evidence is never overwritten, choose a new unique directory", abs)
-		}
-		return "", err
-	}
-	return abs, nil
 }
 
 func validateSHA(s string) error {
