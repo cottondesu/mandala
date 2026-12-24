@@ -35,6 +35,10 @@ a diagnostic on stderr, write nothing to stdout, and create no output directory.
 | `-go PATH` | Go toolchain to interrogate and use (default `go`). Both `go version` and `go env GOVERSION GOOS GOARCH` are run against it and recorded. |
 | `-allow-dirty` | Development mode. Collect even when the tree is dirty. The release status stays **BLOCKED** and no exact-candidate claim is made, regardless of command results. |
 
+### Output directory protection
+
+Before anything is written the collector verifies where the evidence goes and refuses the run (exit `1`, no command run) when it cannot: `-output` must be a new directory directly below an existing, **trusted** parent outside the source root, every later write goes through a handle on the directory this run created, and once the published path no longer leads to that directory the run can no longer be `PASS`. On POSIX each level of the output parent chain must be owned by root or the current user and must not be writable by group or others unless it is sticky, as system temporary directories such as `/tmp` are; the evidence directory is created `0700` and every file in it `0600`. On Windows the directory is created and retained through one native creation handle with a protected access list that grants only the collecting user, `LocalSystem` and `Administrators`, which requires a local NTFS volume; this Windows behaviour is pending native CI validation. A refusal late in the sequence may leave an empty directory behind.
+
 ## What it runs
 
 The collector runs this fixed command set without a shell. Commands inherit

@@ -209,7 +209,11 @@ Mandala stores one state per project in `.mandala/state.json`. `init` creates it
 
 When `init` creates a Mandala project inside a Git working tree, Mandala keeps `.mandala/` local by ensuring it is ignored through the repository-local Git exclude when needed. Mandala does not modify the project's `.gitignore` or global Git ignore and configuration. Non-Git projects continue to work normally. `clean` does not remove the repository-local exclude rule.
 
+Mandala changes that exclude file only when it can verify the repository that contains the project — the nearest `.git` entry above the project must be a plain directory that is also the Git directory and the common directory Git reports — and `init` currently refuses (`E_IO`, exit `2`, no state created, no Git metadata modified) layouts it cannot verify, such as a linked worktree, a separate Git directory, a gitfile-based submodule or a symlinked `.git` entry; to use Mandala in one of them, add the line `.mandala/` to that repository's exclude file yourself — for a linked worktree the main repository's exclude file covers all of its worktrees — after which `init` succeeds without touching Git metadata.
+
 State writes use a temporary file in `.mandala`, sync and close it, then replace `state.json`. v0.1 assumes a single writer; callers must serialize concurrent mutations. This is not a power-loss durability or multi-process transaction guarantee.
+
+`init` never replaces an existing `state.json`: it writes and syncs a temporary file in `.mandala` and publishes it through whichever no-replace method the platform supports — a native rename that refuses to overwrite (`renameat2` with `RENAME_NOREPLACE` on Linux, `FileRenameInformation` without `ReplaceIfExists` on Windows) or a hard link — and when neither method works, as on a file system without hard links, `init` fails with `E_IO` (exit `2`) and publishes no state, removing its temporary file while the created `.mandala` directory and any Git exclude rule already added remain.
 
 Mandala detects gaps only among **declared** required leaves. An empty plan has no required gap and exits `0`; that is not proof that the goal was comprehensively decomposed. `done` and `na` are user declarations, not evidence verification. The Go CLI core has no database, network operation, daemon, generated facet, or Agent runtime.
 
