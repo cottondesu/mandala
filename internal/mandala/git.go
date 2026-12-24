@@ -91,7 +91,6 @@ func ensureGitLocalExclude(proj *os.Root, root string) (gitExcludeNotice, error)
 	if err != nil {
 		return gitExcludeNotice{}, gitExcludeFailure("inspect Git worktree marker: %v", err)
 	}
-	defer marker.close()
 	repository, verified, err := bindGitExcludeRepository(marker, gitDirectory, commonDirectory)
 	if err != nil {
 		return gitExcludeNotice{}, gitExcludeFailure("resolve repository-local exclude: %v", err)
@@ -227,55 +226,54 @@ func handleUnavailableGit(proj *os.Root, root string, lookupErr error) error {
 	return nil
 }
 
-// gitMarker is the nearest .git entry found from the pinned project upward.
-// The entry is observed through the rooted handle that found it; that
-// handle is the pinned project itself or an ancestor that findGitMarker
-// opened and owns.
-type gitMarker struct {
-	owner    *os.Root
-	owned    bool
+// gitMarkerLevel is one directory of the chain that leads from the pinned
+// project up to a Git marker: its pathname and the identity it had when
+// the walk reached it.
+type gitMarkerLevel struct {
+	path     string
 	identity os.FileInfo
 }
 
-// close releases the ancestor handle this marker owns, if any.
-func (marker *gitMarker) close() error {
-	if marker == nil || !marker.owned {
-		return nil
-	}
-	return marker.owner.Close()
+// gitMarker is the nearest .git entry found from the pinned project upward.
+// The entry was observed without opening its directory: through the pinned
+// project handle for the project itself, by pathname for an ancestor. chain
+// holds the directory chain that led to it, the project first, so that the
+// binding can be confirmed again by pathname before init succeeds.
+type gitMarker struct {
+	chain    []gitMarkerLevel
+	identity os.FileInfo
 }
 
 // findGitMarker looks for the nearest .git entry from the pinned project
-// upward. The project itself is inspected through proj; every ancestor is
-// opened by name and must hold, under the child's name, the directory that
-// the child handle already reached. Errors are returned without a stage
-// prefix; the Git phase adds it.
+// upward. The project itself is inspected through proj. Every ancestor is
+// inspected by pathname, which needs search permission only, and must
+// still be the directory that the level below was reached through.
+// Errors are returned without a stage prefix; the Git phase adds it.
 func findGitMarker(proj *os.Root, root string) (*gitMarker, error) {
-	child, err := proj.Stat(".")
+	project, err := proj.Stat(".")
 	if err != nil {
 		return nil, err
 	}
-	current, path := proj, root
+	chain := []gitMarkerLevel{{path: root, identity: project}}
+	entry, entryErr := proj.Lstat(".git")
 	for {
-		entry, err := current.Lstat(".git")
-		if err == nil {
-			return &gitMarker{owner: current, owned: current != proj, identity: entry}, nil
+		if entryErr == nil {
+			return &gitMarker{chain: chain, identity: entry}, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			(&gitMarker{owner: current, owned: current != proj}).close()
-			return nil, err
+		if !errors.Is(entryErr, os.ErrNotExist) {
+			return nil, entryErr
 		}
-		parent := filepath.Dir(path)
-		if parent == path {
+		level := chain[len(chain)-1]
+		parent := filepath.Dir(level.path)
+		if parent == level.path {
 			return nil, nil
 		}
-		opened, identity, err := openVerifiedAncestor(path, child)
+		identity, err := ancestorIdentity(level.path, level.identity)
 		if err != nil {
-			(&gitMarker{owner: current, owned: current != proj}).close()
 			return nil, err
 		}
-		(&gitMarker{owner: current, owned: current != proj}).close()
-		current, child, path = opened, identity, parent
+		chain = append(chain, gitMarkerLevel{path: parent, identity: identity})
+		entry, entryErr = os.Lstat(filepath.Join(parent, ".git"))
 	}
 }
 
@@ -283,30 +281,34 @@ func findGitMarker(proj *os.Root, root string) (*gitMarker, error) {
 // that was reached one level below.
 var errGitProjectChanged = errors.New("project directory changed while opening")
 
-// openVerifiedAncestor opens the parent of path and confirms, through that
-// handle, that the last element of path still is the directory that child
-// stands for. It returns the opened parent and its own identity.
-func openVerifiedAncestor(path string, child os.FileInfo) (*os.Root, os.FileInfo, error) {
-	opened, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, nil, err
-	}
-	entry, err := opened.Lstat(filepath.Base(path))
+// ancestorIdentity confirms, by pathname, that path still is the directory
+// that child stands for, and returns the identity of its parent.
+func ancestorIdentity(path string, child os.FileInfo) (os.FileInfo, error) {
+	entry, err := os.Lstat(path)
 	if err != nil || !isPlainDirectory(entry) || !os.SameFile(entry, child) {
-		opened.Close()
-		return nil, nil, errors.Join(err, errGitProjectChanged)
+		return nil, errors.Join(err, errGitProjectChanged)
 	}
-	identity, err := opened.Stat(".")
-	if err != nil {
-		opened.Close()
-		return nil, nil, err
+	return os.Lstat(filepath.Dir(path))
+}
+
+// confirmed reports whether every directory of the chain still has the
+// identity that was recorded when the marker was found, and whether the
+// .git entry of the directory holding the marker still is the directory
+// that common stands for.
+func (marker gitMarker) confirmed(common os.FileInfo) bool {
+	for _, level := range marker.chain {
+		entry, err := os.Lstat(level.path)
+		if err != nil || !isPlainDirectory(entry) || !os.SameFile(entry, level.identity) {
+			return false
+		}
 	}
-	return opened, identity, nil
+	holder := marker.chain[len(marker.chain)-1]
+	entry, err := os.Lstat(filepath.Join(holder.path, ".git"))
+	return err == nil && isPlainDirectory(entry) && os.SameFile(entry, common)
 }
 
 func hasGitMarker(proj *os.Root, root string) (bool, error) {
 	marker, err := findGitMarker(proj, root)
-	marker.close()
 	return marker != nil, err
 }
 

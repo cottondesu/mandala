@@ -160,8 +160,7 @@ func (change gitExcludeChange) validateBinding() error {
 	if repository == nil {
 		return nil
 	}
-	marker, err := repository.marker.owner.Lstat(".git")
-	if err != nil || !isPlainDirectory(marker) || !os.SameFile(marker, repository.commonIdentity) {
+	if !repository.marker.confirmed(repository.commonIdentity) {
 		return errGitExcludeBindingChanged
 	}
 	if err := repository.confirmInfoBinding(); err != nil {

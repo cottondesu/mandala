@@ -135,7 +135,6 @@ func retainFixtureRepository(t *testing.T, root string) *gitExcludeRepository {
 	if err != nil {
 		t.Fatalf("find Git marker of %s: %v", root, err)
 	}
-	t.Cleanup(func() { marker.close() })
 	gitPath := requireGit(t)
 	gitDirectory, err := gitPathRecord(gitPath, root, "--absolute-git-dir")
 	if err != nil {

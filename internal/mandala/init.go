@@ -95,31 +95,30 @@ func initProjectNoticing(root string, state State, hooks initHooks, notice *gitE
 	return nil
 }
 
+// checkInitAncestors walks from the project to the file system root. Every
+// ancestor is inspected by pathname, which needs search permission only and
+// never read permission on an ancestor: each must still hold, under the name
+// it was reached through, the directory that was reached one level below,
+// and none may hold a .mandala entry.
 func checkInitAncestors(root string, child os.FileInfo) error {
 	for path := root; filepath.Dir(path) != path; {
 		parent := filepath.Dir(path)
-		dir, err := os.OpenRoot(parent)
-		if err != nil {
-			return fmt.Errorf("inspect ancestor project: %w", err)
-		}
-		entry, entryErr := dir.Lstat(filepath.Base(path))
+		entry, entryErr := os.Lstat(path)
 		if entryErr != nil || !entry.IsDir() || entry.Mode()&os.ModeSymlink != 0 || !os.SameFile(entry, child) {
-			dir.Close()
 			return initProjectChanged()
 		}
-		_, boundaryErr := dir.Lstat(".mandala")
-		child, err = dir.Stat(".")
-		dir.Close()
+		_, boundaryErr := os.Lstat(filepath.Join(parent, ".mandala"))
 		if boundaryErr == nil {
 			return problem("E_STATE_INVALID", "cannot initialize below an existing .mandala boundary")
 		}
 		if !errors.Is(boundaryErr, os.ErrNotExist) {
 			return fmt.Errorf("inspect ancestor project: %w", boundaryErr)
 		}
+		identity, err := os.Lstat(parent)
 		if err != nil {
 			return fmt.Errorf("inspect ancestor project: %w", err)
 		}
-		path = parent
+		child, path = identity, parent
 	}
 	return nil
 }
