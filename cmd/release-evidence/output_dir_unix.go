@@ -10,10 +10,14 @@ import (
 	"syscall"
 )
 
-// establishmentTrust applies the Unix owner, mode and sticky-directory rules.
-// The macOS extended-ACL check awaits the build prerequisite decision.
+// establishmentTrust applies the Unix owner, mode and sticky-directory rules,
+// then accepts only an output parent on a supported local file system. The
+// macOS extended-ACL check awaits the build prerequisite decision.
 func establishmentTrust(o *outputDir, repoRoot string, hooks outputSetupHooks) error {
 	if err := o.prepareParent(repoRoot, checkOutputAncestor); err != nil {
+		return err
+	}
+	if err := o.requireSupportedFilesystem(); err != nil {
 		return err
 	}
 	if err := o.mkdirObservedChild(hooks); err != nil {
