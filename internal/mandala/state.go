@@ -314,31 +314,38 @@ func writeState(dir *os.Root, s State, init *initHooks) error {
 	if err != nil {
 		return fmt.Errorf("create temporary state: %w", err)
 	}
-	temporary, err := f.Stat()
-	if err != nil {
-		f.Close()
-		dir.Remove(name)
-		return fmt.Errorf("inspect temporary state: %w", err)
-	}
+	// temporary is the identity of the written file, taken once its data is
+	// synced. It stays nil until then: the identity of a new file is not final
+	// on every file system (macOS exFAT and FAT32 report a provisional inode
+	// number until the first write), so nothing may compare against it earlier.
+	var temporary os.FileInfo
 	committed := false
 	defer func() {
-		if !committed && sameTemporaryState(dir, name, temporary) {
-			dir.Remove(name)
+		if !committed {
+			removeTemporaryState(dir, f, name, temporary)
 		}
+		f.Close()
 	}()
 	if _, err := f.Write(data); err != nil {
-		f.Close()
 		return fmt.Errorf("write temporary state: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
 		return fmt.Errorf("sync temporary state: %w", err)
+	}
+	temporary, err = temporaryStateIdentity(f)
+	if err != nil {
+		return fmt.Errorf("inspect temporary state: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close temporary state: %w", err)
 	}
 	if init != nil && init.beforePublish != nil {
 		if err := init.beforePublish(dir); err != nil {
+			return err
+		}
+	}
+	if beforeStatePublication != nil {
+		if err := beforeStatePublication(dir, name); err != nil {
 			return err
 		}
 	}
@@ -353,6 +360,32 @@ func writeState(dir *os.Root, s State, init *initHooks) error {
 		return fmt.Errorf("replace state: %w", err)
 	}
 	return nil
+}
+
+// temporaryStateIdentity returns the identity of the temporary state file as
+// seen through its open handle. Tests replace it to model a file system that
+// reports a provisional identity for a new file.
+var temporaryStateIdentity = (*os.File).Stat
+
+// beforeStatePublication runs, when set, after the synced temporary state file
+// has been closed and immediately before its identity is confirmed for
+// publication. It is nil in production.
+var beforeStatePublication func(dir *os.Root, name string) error
+
+// removeTemporaryState removes an unpublished temporary state file, and only
+// that file. Once the data is synced, temporary is its final identity. Before
+// that no final identity exists, so the still-open handle is asked instead;
+// the name alone never decides.
+func removeTemporaryState(dir *os.Root, f *os.File, name string, temporary os.FileInfo) {
+	if temporary == nil {
+		var err error
+		if temporary, err = f.Stat(); err != nil {
+			return
+		}
+	}
+	if sameTemporaryState(dir, name, temporary) {
+		dir.Remove(name)
+	}
 }
 
 func sameTemporaryState(dir *os.Root, name string, temporary os.FileInfo) bool {
