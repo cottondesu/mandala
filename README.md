@@ -85,7 +85,7 @@ IDs are stable, lowercase ASCII paths such as `security` and `security.csrf`. Ea
 
 ## Output and exit codes
 
-stdout contains requested results; stderr contains errors. Mutating commands produce no stdout on success. JSON mode produces one valid JSON object and a newline, with no progress text. `gaps` includes optional open cells by default, marking them `[optional]` in text; `--required` filters them out. Optional gaps never cause exit `1`.
+stdout contains requested results; stderr contains errors, plus the single notice a successful `init` prints in a Git layout it cannot verify (see State lifecycle and limits). Mutating commands produce no stdout on success. JSON mode produces one valid JSON object and a newline, with no progress text. `gaps` includes optional open cells by default, marking them `[optional]` in text; `--required` filters them out. Optional gaps never cause exit `1`.
 
 | Exit | Meaning |
 | --- | --- |
@@ -209,7 +209,7 @@ Mandala stores one state per project in `.mandala/state.json`. `init` creates it
 
 When `init` creates a Mandala project inside a Git working tree, Mandala keeps `.mandala/` local by ensuring it is ignored through the repository-local Git exclude when needed. Mandala does not modify the project's `.gitignore` or global Git ignore and configuration. Non-Git projects continue to work normally. `clean` does not remove the repository-local exclude rule.
 
-Mandala changes that exclude file only when it can verify the repository that contains the project — the nearest `.git` entry above the project must be a plain directory that is also the Git directory and the common directory Git reports — and `init` currently refuses (`E_IO`, exit `2`, no state created, no Git metadata modified) layouts it cannot verify, such as a linked worktree, a separate Git directory, a gitfile-based submodule or a symlinked `.git` entry; to use Mandala in one of them, add the line `.mandala/` to that repository's exclude file yourself — for a linked worktree the main repository's exclude file covers all of its worktrees — after which `init` succeeds without touching Git metadata.
+Mandala changes that exclude file only when it can verify the repository that contains the project — the nearest `.git` entry above the project must be a plain directory that is also the Git directory and the common directory Git reports. In layouts it cannot verify, such as a linked worktree, a separate Git directory, a gitfile-based submodule or a symlinked `.git` entry, `init` leaves every Git exclude file untouched, succeeds with exit `0` and empty stdout, and prints one notice to stderr that names the Git metadata directory; that notice is the single exception to "stderr contains errors", and its stream is pending confirmation for v0.5.2. To keep `.mandala/` out of Git there, add the line `.mandala/` to that repository's exclude file yourself — for a linked worktree the main repository's exclude file covers all of its worktrees — after which `init` succeeds silently without touching Git metadata.
 
 State writes use a temporary file in `.mandala`, sync and close it, then replace `state.json`. v0.1 assumes a single writer; callers must serialize concurrent mutations. This is not a power-loss durability or multi-process transaction guarantee.
 

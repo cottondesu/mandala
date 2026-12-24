@@ -174,9 +174,13 @@ const (
 )
 
 // gitExcludeLayoutVariant selects the outcome of an unverified Git layout.
-// The owner decision is pending, so refusal is the default.
+// The owner directed the omission variant for v0.5.2, so it is the default:
+// init leaves Git metadata untouched, succeeds and reports one notice.
+// PENDING OWNER CONFIRMATION: the stream of that notice. It goes to stderr
+// as the single exception to "stderr contains errors"; the decision function
+// is the only place that produces it. The refusal stays selectable here.
 // decideUnverifiedGitLayout is its only reader.
-var gitExcludeLayoutVariant = gitExcludeLayoutRefuse
+var gitExcludeLayoutVariant = gitExcludeLayoutOmit
 
 // decideUnverifiedGitLayout is the single place that decides what init does
 // when the Git metadata directory that Git reported, commonDirectory, could
@@ -195,13 +199,14 @@ func decideUnverifiedGitLayout(commonDirectory string) (gitExcludeNotice, error)
 		"Git metadata directory %q cannot be verified as the repository that contains this project "+layout+
 			". Mandala does not modify its exclude file. To use Mandala here, add the line %q to that repository's exclude file yourself; "+
 			"this error no longer occurs once that repository already ignores %q and does not track its state.",
-		commonDirectory, "a submodule", gitExcludeRule, gitExcludeRule,
+		commonDirectory, "a gitfile-based submodule", gitExcludeRule, gitExcludeRule,
 	)
 }
 
 // initCommand runs init for the command layer. The Git phase notice, when
 // there is one, goes to stderr after the state has been published; stdout
-// stays empty and the exit code stays 0.
+// stays empty and the exit code stays 0. PENDING OWNER CONFIRMATION: stderr
+// is the proposed stream for this single notice on a successful command.
 func initCommand(root string, state State, stderr io.Writer) (string, int, error) {
 	var notice gitExcludeNotice
 	if err := initProjectNoticing(root, state, initHooks{}, &notice); err != nil {

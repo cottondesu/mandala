@@ -15,9 +15,10 @@ import (
 // with a gitfile, separate Git directories, symlinked .git entries and
 // commondir redirects (design section 8, Finding D). init writes nothing to
 // such metadata. What init does instead comes from one decision function:
-// by default it refuses, and when the omission variant is selected init
-// succeeds with one notice on stderr. Every fixture is synthetic and lives in
-// t.TempDir; nothing here uses the network.
+// by default (the omission variant, Variant 2) init succeeds with one notice
+// on stderr, whose stream is pending owner confirmation, and when the
+// refusal variant is selected init refuses. Every fixture is synthetic and
+// lives in t.TempDir; nothing here uses the network.
 
 // unverifiedLayoutFragment is the stable fragment shared by the refusal and
 // the notice.
@@ -30,11 +31,12 @@ func reportedCommonDirectory(t *testing.T, project string) string {
 	return rawGitOutput(t, project, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
-// expectedRefusal is the complete refusal of the default variant, written out
-// here independently of the production code.
+// expectedRefusal is the complete refusal of the refusal variant, written
+// out here independently of the production code. It names the same layouts
+// as the notice.
 func expectedRefusal(reported string) string {
 	return "could not establish repository-local ignore for .mandala: Git metadata directory " + strconv.Quote(reported) + " " +
-		unverifiedLayoutFragment + " (unsupported or unregistered layout, for example a linked worktree, a separate Git directory, a submodule, " +
+		unverifiedLayoutFragment + " (unsupported or unregistered layout, for example a linked worktree, a separate Git directory, a gitfile-based submodule, " +
 		"or a symlinked .git entry). Mandala does not modify its exclude file. To use Mandala here, add the line \".mandala/\" to that repository's " +
 		"exclude file yourself; this error no longer occurs once that repository already ignores \".mandala/\" and does not track its state."
 }
@@ -355,24 +357,80 @@ func runUnverifiedLayoutCommand(t *testing.T, build func(t *testing.T) unverifie
 	return layout, outcome
 }
 
-func TestInitUnverifiedGitLayoutRefusesByDefault(t *testing.T) {
-	if gitExcludeLayoutVariant != gitExcludeLayoutRefuse {
-		t.Fatalf("default decision for an unverified Git layout = %d, want the refusal (%d)",
-			gitExcludeLayoutVariant, gitExcludeLayoutRefuse)
+// TestInitUnverifiedGitLayoutNoticesByDefault fixes the default decision:
+// init omits the exclude edit and reports one notice instead of refusing.
+// The stream of that notice is pending owner confirmation, so this test pins
+// the decision and the text only.
+func TestInitUnverifiedGitLayoutNoticesByDefault(t *testing.T) {
+	if gitExcludeLayoutVariant != gitExcludeLayoutOmit {
+		t.Fatalf("default decision for an unverified Git layout = %d, want the omission with a notice (%d)",
+			gitExcludeLayoutVariant, gitExcludeLayoutOmit)
 	}
 	reported := filepath.Join(t.TempDir(), ".git")
 
 	notice, err := decideUnverifiedGitLayout(reported)
 
+	if err != nil {
+		t.Fatalf("default decision refused: %v", err)
+	}
+	if notice.message != expectedOmissionNotice(reported) {
+		t.Fatalf("default notice:\n got %q\nwant %q", notice.message, expectedOmissionNotice(reported))
+	}
+	if !strings.Contains(notice.message, unverifiedLayoutFragment) {
+		t.Errorf("notice lacks the stable fragment %q", unverifiedLayoutFragment)
+	}
+}
+
+// TestInitUnverifiedGitLayoutRefusesUnderRefusalVariant keeps the refusal
+// selectable through the decision function, with the same layout list as the
+// notice: both name "a gitfile-based submodule", neither says "a submodule".
+func TestInitUnverifiedGitLayoutRefusesUnderRefusalVariant(t *testing.T) {
+	selectGitExcludeLayoutVariant(t, gitExcludeLayoutRefuse)
+	reported := filepath.Join(t.TempDir(), ".git")
+
+	notice, err := decideUnverifiedGitLayout(reported)
+
 	if err == nil || err.Error() != expectedRefusal(reported) {
-		t.Fatalf("default refusal:\n got %v\nwant %s", err, expectedRefusal(reported))
+		t.Fatalf("refusal variant:\n got %v\nwant %s", err, expectedRefusal(reported))
 	}
 	if notice.message != "" {
-		t.Errorf("default refusal also produced a notice: %q", notice.message)
+		t.Errorf("refusal variant also produced a notice: %q", notice.message)
 	}
-	if !strings.Contains(expectedRefusal(reported), unverifiedLayoutFragment) {
+	if !strings.Contains(err.Error(), unverifiedLayoutFragment) {
 		t.Errorf("refusal lacks the stable fragment %q", unverifiedLayoutFragment)
 	}
+	if !strings.Contains(err.Error(), "a gitfile-based submodule") || strings.Contains(err.Error(), ", a submodule,") {
+		t.Errorf("refusal does not name a gitfile-based submodule: %q", err.Error())
+	}
+}
+
+// TestInitUnverifiedGitLayoutNoticesThroughCommandByDefault runs the CLI in
+// a linked worktree without selecting anything: under the default decision
+// init exits 0, keeps stdout empty, prints the notice to stderr once and
+// creates the state.
+func TestInitUnverifiedGitLayoutNoticesThroughCommandByDefault(t *testing.T) {
+	requireGit(t)
+	layout := linkedWorktreeLayout()(t)
+	before := snapshotForeignRepository(t, layout.gitDir)
+	t.Cleanup(func() { assertForeignRepositoryUntouched(t, before) })
+	reported := reportedCommonDirectory(t, layout.project)
+
+	outcome := withinGitBindingTimeout(t, "mandala init", func() commandOutcome {
+		code, stdout, diagnostics := runTestCommand(layout.project, "init", "goal")
+		return commandOutcome{code: code, stdout: stdout, diagnostics: diagnostics}
+	})
+
+	if gitExcludeLayoutVariant != gitExcludeLayoutOmit {
+		t.Fatalf("default decision changed to %d before the command ran", gitExcludeLayoutVariant)
+	}
+	if outcome.code != 0 || outcome.stdout != "" {
+		t.Fatalf("init in a linked worktree by default: exit=%d stdout=%q stderr=%q, want exit 0 and empty stdout",
+			outcome.code, outcome.stdout, outcome.diagnostics)
+	}
+	if outcome.diagnostics != expectedOmissionNotice(reported)+"\n" {
+		t.Errorf("default notice changed:\n got %q\nwant %q", outcome.diagnostics, expectedOmissionNotice(reported)+"\n")
+	}
+	requireStateExists(t, layout.project)
 }
 
 func TestInitUnverifiedGitLayoutNoticesUnderOmissionVariant(t *testing.T) {
