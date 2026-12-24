@@ -189,8 +189,7 @@ func openProject(root string) (*project, error) {
 }
 
 // openMandalaDirectory opens the .mandala state directory of the project at
-// root for the one-shot paths that do not keep the project handle: Load and
-// init. The project handle is closed before it returns.
+// root for one-shot reads. The project handle is closed before it returns.
 func openMandalaDirectory(root string) (*os.Root, error) {
 	project, err := os.OpenRoot(root)
 	if err != nil {
@@ -238,7 +237,7 @@ func (p *project) save(s State) error {
 	if err := confirmState(p); err != nil {
 		return err
 	}
-	return writeState(p.dir, s, true)
+	return writeState(p.dir, s, nil)
 }
 
 // confirm is the save-time check of the project identity. The published
@@ -281,7 +280,7 @@ func (p *project) Close() error {
 	return errors.Join(dirErr, projErr)
 }
 
-func writeState(dir *os.Root, s State, replace bool) error {
+func writeState(dir *os.Root, s State, init *initHooks) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -295,7 +294,7 @@ func writeState(dir *os.Root, s State, replace bool) error {
 		return problem("E_STATE_INVALID", "state exceeds 1 MiB")
 	}
 	info, err := dir.Lstat("state.json")
-	if replace {
+	if init == nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return problem("E_NO_PROJECT", "state.json is missing in %q", dir.Name())
 		}
@@ -306,7 +305,7 @@ func writeState(dir *os.Root, s State, replace bool) error {
 			return problem("E_STATE_INVALID", "state.json in %q is not a regular file", dir.Name())
 		}
 	} else if err == nil {
-		return problem("E_STATE_INVALID", "state.json already exists in %q", dir.Name())
+		return initStateExists(dir.Name())
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect state before init: %w", err)
 	}
@@ -315,7 +314,18 @@ func writeState(dir *os.Root, s State, replace bool) error {
 	if err != nil {
 		return fmt.Errorf("create temporary state: %w", err)
 	}
-	defer dir.Remove(name)
+	temporary, err := f.Stat()
+	if err != nil {
+		f.Close()
+		dir.Remove(name)
+		return fmt.Errorf("inspect temporary state: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed && sameTemporaryState(dir, name, temporary) {
+			dir.Remove(name)
+		}
+	}()
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return fmt.Errorf("write temporary state: %w", err)
@@ -324,23 +334,28 @@ func writeState(dir *os.Root, s State, replace bool) error {
 		f.Close()
 		return fmt.Errorf("sync temporary state: %w", err)
 	}
-	// The identity of the temporary file comes from its own handle. Right
-	// before publication the entry must still be that regular file, so a
-	// replacement in between is never published.
-	temporary, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return fmt.Errorf("inspect temporary state: %w", err)
-	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close temporary state: %w", err)
 	}
-	current, err := dir.Lstat(name)
-	if err != nil || !current.Mode().IsRegular() || !os.SameFile(temporary, current) {
+	if init != nil && init.beforePublish != nil {
+		if err := init.beforePublish(dir); err != nil {
+			return err
+		}
+	}
+	if !sameTemporaryState(dir, name, temporary) {
 		return problem("E_STATE_INVALID", "temporary state changed before publication")
+	}
+	if init != nil {
+		committed, err = publishInitState(dir, name, temporary, *init)
+		return err
 	}
 	if err := dir.Rename(name, "state.json"); err != nil {
 		return fmt.Errorf("replace state: %w", err)
 	}
 	return nil
+}
+
+func sameTemporaryState(dir *os.Root, name string, temporary os.FileInfo) bool {
+	current, err := dir.Lstat(name)
+	return err == nil && current.Mode().IsRegular() && os.SameFile(temporary, current)
 }

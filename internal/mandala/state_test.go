@@ -298,7 +298,7 @@ func TestPinnedStateDirectoryDoesNotFollowReplacementSymlink(t *testing.T) {
 	if err := s.Add("security", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeState(pinned, s, true); err != nil {
+	if err := writeState(pinned, s, nil); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(otherState)

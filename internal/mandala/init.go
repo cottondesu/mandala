@@ -7,7 +7,19 @@ import (
 	"path/filepath"
 )
 
+type initHooks struct {
+	afterMkdir    func(proj *os.Root) error
+	beforePublish func(dir *os.Root) error
+	link          func(dir *os.Root, oldName, newName string) error
+	rename        func(dir *os.Root, name string, temporary os.FileInfo) error
+	remove        func(dir *os.Root, name string) error
+}
+
 func Init(root string, state State) error {
+	return initProject(root, state, initHooks{})
+}
+
+func initProject(root string, state State, hooks initHooks) error {
 	if err := state.Validate(); err != nil {
 		return err
 	}
@@ -15,52 +27,112 @@ func Init(root string, state State) error {
 	if err != nil {
 		return err
 	}
-	for parent := filepath.Dir(root); parent != root; parent = filepath.Dir(parent) {
-		_, err := os.Lstat(filepath.Join(parent, ".mandala"))
-		if err == nil {
-			return problem("E_STATE_INVALID", "cannot initialize below an existing .mandala boundary")
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("inspect ancestor project: %w", err)
-		}
-		if filepath.Dir(parent) == parent {
-			break
-		}
-	}
-	dir := filepath.Join(root, ".mandala")
-	if err := validateInitTarget(dir); err != nil {
-		return err
-	}
-	if err := ensureGitLocalExclude(root); err != nil {
-		return err
-	}
-	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create project directory: %w", err)
-	}
-	project, err := openMandalaDirectory(root)
+	proj, err := os.OpenRoot(root)
 	if err != nil {
-		return err
+		return fmt.Errorf("open project directory: %w", err)
 	}
-	defer project.Close()
-	return writeState(project, state, false)
-}
+	defer proj.Close()
 
-func validateInitTarget(dir string) error {
-	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	opened, err := proj.Stat(".")
 	if err != nil {
 		return fmt.Errorf("inspect project directory: %w", err)
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return problem("E_STATE_INVALID", "%q is not a regular directory", dir)
+	if err := checkInitAncestors(root, opened); err != nil {
+		return err
 	}
-	statePath := filepath.Join(dir, "state.json")
-	if _, err := os.Lstat(statePath); err == nil {
-		return problem("E_STATE_INVALID", "state.json already exists in %q", dir)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect state before init: %w", err)
+	missing, err := validateInitTarget(proj, root)
+	if err != nil {
+		return err
+	}
+	// Unit 2 binds the Git phase to proj. Confirm its pathname around the
+	// current Git phase before making any changes through the state root.
+	if err := ensureGitLocalExclude(root); err != nil {
+		return err
+	}
+	published, err := os.OpenRoot(root)
+	if err != nil {
+		return initProjectChanged()
+	}
+	reached, err := published.Stat(".")
+	published.Close()
+	if err != nil || !os.SameFile(opened, reached) {
+		return initProjectChanged()
+	}
+
+	if missing {
+		err := proj.Mkdir(".mandala", 0700)
+		switch {
+		case err == nil:
+			if hooks.afterMkdir != nil {
+				if err := hooks.afterMkdir(proj); err != nil {
+					return err
+				}
+			}
+		case !errors.Is(err, os.ErrExist):
+			return fmt.Errorf("create project directory: %w", err)
+		}
+	}
+	dir, err := openStateDirectory(proj, root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return writeState(dir, state, &hooks)
+}
+
+func checkInitAncestors(root string, child os.FileInfo) error {
+	for path := root; filepath.Dir(path) != path; {
+		parent := filepath.Dir(path)
+		dir, err := os.OpenRoot(parent)
+		if err != nil {
+			return fmt.Errorf("inspect ancestor project: %w", err)
+		}
+		entry, entryErr := dir.Lstat(filepath.Base(path))
+		if entryErr != nil || !entry.IsDir() || entry.Mode()&os.ModeSymlink != 0 || !os.SameFile(entry, child) {
+			dir.Close()
+			return initProjectChanged()
+		}
+		_, boundaryErr := dir.Lstat(".mandala")
+		child, err = dir.Stat(".")
+		dir.Close()
+		if boundaryErr == nil {
+			return problem("E_STATE_INVALID", "cannot initialize below an existing .mandala boundary")
+		}
+		if !errors.Is(boundaryErr, os.ErrNotExist) {
+			return fmt.Errorf("inspect ancestor project: %w", boundaryErr)
+		}
+		if err != nil {
+			return fmt.Errorf("inspect ancestor project: %w", err)
+		}
+		path = parent
 	}
 	return nil
+}
+
+func initProjectChanged() error {
+	return problem("E_STATE_INVALID", "project directory changed while opening")
+}
+
+func validateInitTarget(proj *os.Root, root string) (missing bool, err error) {
+	info, err := proj.Lstat(".mandala")
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect project directory: %w", err)
+	}
+	dir := filepath.Join(root, ".mandala")
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false, problem("E_STATE_INVALID", "%q is not a regular directory", dir)
+	}
+	if _, err := proj.Lstat(".mandala/state.json"); err == nil {
+		return false, initStateExists(dir)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("inspect state before init: %w", err)
+	}
+	return false, nil
+}
+
+func initStateExists(dir string) error {
+	return problem("E_STATE_INVALID", "state.json already exists in %q", dir)
 }
