@@ -54,14 +54,14 @@ func run(args []string, start string, stdin io.Reader, stdout, stderr io.Writer,
 	if len(remaining) == 0 {
 		return writeError(stderr, problem("E_USAGE", "missing command; use --help"))
 	}
-	output, code, err := execute(remaining[0], remaining[1:], start, *project, stdin)
+	output, code, err := execute(remaining[0], remaining[1:], start, *project, stdin, stderr)
 	if err != nil {
 		return writeError(stderr, err)
 	}
 	return writeResult(stdout, stderr, output, code)
 }
 
-func execute(name string, args []string, start, project string, stdin io.Reader) (string, int, error) {
+func execute(name string, args []string, start, project string, stdin io.Reader, stderr io.Writer) (string, int, error) {
 	switch name {
 	case "init", "add", "mark", "done", "status", "gaps", "show", "clean", "batch":
 	default:
@@ -111,7 +111,7 @@ func execute(name string, args []string, start, project string, stdin io.Reader)
 				root = filepath.Join(start, root)
 			}
 		}
-		return "", 0, Init(root, s)
+		return initCommand(root, s, stderr)
 	}
 	if name == "clean" {
 		return "", 0, Clean(start, project)

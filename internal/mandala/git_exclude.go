@@ -6,86 +6,164 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 )
 
-type gitExcludeChange struct {
-	path              string
-	directoryIdentity os.FileInfo
-	identity          os.FileInfo
-	originalSize      int64
-	appended          []byte
-	created           bool
-	createdDirectory  bool
+// isPlainDirectory reports whether info describes a directory that is not a
+// link: no symbolic link and no junction or other reparse point that os
+// reports as irregular.
+func isPlainDirectory(info os.FileInfo) bool {
+	return info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0
 }
 
-type gitExcludeDirectory struct {
-	root     *os.Root
-	identity os.FileInfo
-	created  bool
-}
-
-func openGitExcludeDirectory(path string, create bool) (result gitExcludeDirectory, returnErr error) {
-	directory, name := filepath.Split(filepath.Clean(path))
-	directory = filepath.Clean(directory)
-	if name != "exclude" || filepath.Base(directory) != "info" {
-		return gitExcludeDirectory{}, fmt.Errorf("invalid exclude path %q", path)
-	}
-	common, err := os.OpenRoot(filepath.Dir(directory))
+// openDirectoryIdentity opens path by name and returns the identity seen
+// through the opened handle. The handle is not retained.
+func openDirectoryIdentity(path string) (os.FileInfo, error) {
+	root, err := os.OpenRoot(path)
 	if err != nil {
-		return gitExcludeDirectory{}, fmt.Errorf("open Git common directory: %w", err)
+		return nil, err
 	}
-	defer func() {
-		returnErr = errors.Join(returnErr, common.Close())
-		if returnErr != nil && result.root != nil {
-			returnErr = errors.Join(returnErr, result.root.Close())
-			result.root = nil
-		}
-	}()
+	info, err := root.Stat(".")
+	if err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	if err := root.Close(); err != nil {
+		return nil, err
+	}
+	return info, nil
+}
 
-	info, err := common.Lstat("info")
-	created := false
+// gitExcludeRepository owns the Git metadata handles of one exclude update:
+// the common directory that was identity-checked against the project's .git
+// entry and, once opened, its info directory. The exclude file is appended
+// to, verified and rolled back only through these retained handles; after
+// the identity check, neither directory is opened by name again.
+type gitExcludeRepository struct {
+	marker         gitMarker
+	common         *os.Root
+	commonIdentity os.FileInfo
+	info           *os.Root
+	infoIdentity   os.FileInfo
+	createdInfo    bool
+}
+
+// bindGitExcludeRepository compares the Git records with the marker. The
+// layout is verified only when the marker is a real directory and both the
+// Git directory and the common directory that Git reported are that same
+// directory, compared by identity and never by name. A mismatch is not an
+// error: the layout is unverified and the caller decides what init does.
+func bindGitExcludeRepository(marker *gitMarker, gitDirectory, commonDirectory string) (repository *gitExcludeRepository, verified bool, err error) {
+	if marker == nil || !isPlainDirectory(marker.identity) {
+		return nil, false, nil
+	}
+	gitIdentity, err := openDirectoryIdentity(gitDirectory)
+	if err != nil {
+		return nil, false, fmt.Errorf("open Git directory: %w", err)
+	}
+	if !os.SameFile(gitIdentity, marker.identity) {
+		return nil, false, nil
+	}
+	common, err := os.OpenRoot(commonDirectory)
+	if err != nil {
+		return nil, false, fmt.Errorf("open Git common directory: %w", err)
+	}
+	commonIdentity, err := common.Stat(".")
+	if err != nil {
+		return nil, false, errors.Join(fmt.Errorf("inspect Git common directory: %w", err), common.Close())
+	}
+	if !os.SameFile(commonIdentity, marker.identity) {
+		if err := common.Close(); err != nil {
+			return nil, false, err
+		}
+		return nil, false, nil
+	}
+	return &gitExcludeRepository{marker: *marker, common: common, commonIdentity: commonIdentity}, true, nil
+}
+
+// close releases the info handle before the common handle.
+func (repository *gitExcludeRepository) close() error {
+	var result error
+	if repository.info != nil {
+		result = repository.info.Close()
+		repository.info = nil
+	}
+	if repository.common != nil {
+		err := repository.common.Close()
+		repository.common = nil
+		result = errors.Join(result, err)
+	}
+	return result
+}
+
+// openInfo opens the info directory of the common directory through the
+// retained common handle. A missing directory is created only when create is
+// set, and a successful creation is recorded at once so that a rollback can
+// remove it through the same handle.
+func (repository *gitExcludeRepository) openInfo(create bool) error {
+	info, err := repository.common.Lstat("info")
 	if errors.Is(err, os.ErrNotExist) && create {
-		if err := common.Mkdir("info", 0700); err != nil {
-			return gitExcludeDirectory{}, fmt.Errorf("create exclude directory: %w", err)
+		if err := repository.common.Mkdir("info", 0700); err != nil {
+			return fmt.Errorf("create exclude directory: %w", err)
 		}
-		created = true
-		info, err = common.Lstat("info")
+		repository.createdInfo = true
+		info, err = repository.common.Lstat("info")
 	}
 	if err != nil {
-		return gitExcludeDirectory{}, fmt.Errorf("inspect exclude directory: %w", err)
+		return fmt.Errorf("inspect exclude directory: %w", err)
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return gitExcludeDirectory{}, fmt.Errorf("exclude parent is not a safe directory")
+	if !isPlainDirectory(info) {
+		return fmt.Errorf("exclude parent is not a safe directory")
 	}
-	openedRoot, err := common.OpenRoot("info")
+	repository.infoIdentity = info
+	opened, err := repository.common.OpenRoot("info")
 	if err != nil {
-		return gitExcludeDirectory{}, fmt.Errorf("open exclude directory: %w", err)
+		return fmt.Errorf("open exclude directory: %w", err)
 	}
-	opened, err := openedRoot.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
-		return gitExcludeDirectory{}, errors.Join(fmt.Errorf("exclude directory changed while opening"), openedRoot.Close())
+	repository.info = opened
+	current, err := opened.Stat(".")
+	if err != nil || !os.SameFile(info, current) {
+		closeErr := opened.Close()
+		repository.info = nil
+		return errors.Join(fmt.Errorf("exclude directory changed while opening"), closeErr)
 	}
-	result = gitExcludeDirectory{root: openedRoot, identity: opened, created: created}
-	return result, nil
+	repository.infoIdentity = current
+	return nil
 }
 
-func appendGitExcludeRule(path string) (change gitExcludeChange, returnErr error) {
-	directory, err := openGitExcludeDirectory(path, true)
+// confirmInfoBinding checks through the retained common handle that the
+// name info still leads to the info directory of this repository.
+func (repository *gitExcludeRepository) confirmInfoBinding() error {
+	current, err := repository.common.Lstat("info")
 	if err != nil {
-		return gitExcludeChange{
-			path:              path,
-			directoryIdentity: directory.identity,
-			createdDirectory:  directory.created,
-		}, err
+		return fmt.Errorf("inspect exclude directory: %w", err)
 	}
-	root := directory.root
-	change = gitExcludeChange{
-		path:              path,
-		directoryIdentity: directory.identity,
-		createdDirectory:  directory.created,
+	if !isPlainDirectory(current) {
+		return fmt.Errorf("exclude parent is not a safe directory")
 	}
-	defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
+	if repository.infoIdentity != nil && !os.SameFile(repository.infoIdentity, current) {
+		return fmt.Errorf("exclude directory identity changed after update")
+	}
+	return nil
+}
+
+// gitExcludeChange describes one append to the exclude file. It refers to
+// the repository that owns the handles; a rollback reaches the exclude file
+// only through them.
+type gitExcludeChange struct {
+	repository   *gitExcludeRepository
+	identity     os.FileInfo
+	originalSize int64
+	appended     []byte
+	created      bool
+}
+
+// appendRule appends the ignore rule to the exclude file inside the info
+// directory of the repository, creating the file when it is missing.
+func (repository *gitExcludeRepository) appendRule() (change gitExcludeChange, returnErr error) {
+	change = gitExcludeChange{repository: repository}
+	if err := repository.openInfo(true); err != nil {
+		return change, err
+	}
+	root := repository.info
 	const name = "exclude"
 
 	info, err := root.Lstat(name)
@@ -110,6 +188,11 @@ func appendGitExcludeRule(path string) (change gitExcludeChange, returnErr error
 	current, err := root.Lstat(name)
 	if err != nil || !opened.Mode().IsRegular() || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
 		return change, fmt.Errorf("exclude file changed while opening")
+	}
+	// A file with more than one name is refused before anything is recorded,
+	// so that nothing was appended and a rollback has nothing to undo.
+	if excludeFileHasMultipleLinks(file, opened) {
+		return change, fmt.Errorf("exclude file has more than one link")
 	}
 	change.identity = opened
 	change.created = created

@@ -20,6 +20,14 @@ func Init(root string, state State) error {
 }
 
 func initProject(root string, state State, hooks initHooks) error {
+	var notice gitExcludeNotice
+	return initProjectNoticing(root, state, hooks, &notice)
+}
+
+// initProjectNoticing is initProject with the notice of the Git phase
+// handed to the command layer. The notice is published only after the state
+// is.
+func initProjectNoticing(root string, state State, hooks initHooks, notice *gitExcludeNotice) error {
 	if err := state.Validate(); err != nil {
 		return err
 	}
@@ -44,9 +52,12 @@ func initProject(root string, state State, hooks initHooks) error {
 	if err != nil {
 		return err
 	}
-	// Unit 2 binds the Git phase to proj. Confirm its pathname around the
-	// current Git phase before making any changes through the state root.
-	if err := ensureGitLocalExclude(root); err != nil {
+	// The Git phase is bound to proj: it inspects the project through this
+	// handle and changes Git metadata only when that metadata is verified
+	// against it. The project pathname is confirmed again below, before any
+	// change is made through the state root.
+	phase, err := ensureGitLocalExclude(proj, root)
+	if err != nil {
 		return err
 	}
 	published, err := os.OpenRoot(root)
@@ -77,7 +88,11 @@ func initProject(root string, state State, hooks initHooks) error {
 		return err
 	}
 	defer dir.Close()
-	return writeState(dir, state, &hooks)
+	if err := writeState(dir, state, &hooks); err != nil {
+		return err
+	}
+	*notice = phase
+	return nil
 }
 
 func checkInitAncestors(root string, child os.FileInfo) error {

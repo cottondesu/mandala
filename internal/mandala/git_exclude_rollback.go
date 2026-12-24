@@ -6,53 +6,49 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 )
 
+// errGitExcludeBindingChanged reports that the retained handles no longer
+// belong to the .git entry of the project.
+var errGitExcludeBindingChanged = errors.New("Git metadata directory is no longer the repository that contains this project")
+
+// rollback undoes change through the handles retained by its repository;
+// neither directory is opened by name again. The exclude file is restored
+// only while it is still the file that was appended to, still reachable
+// under its name in the retained info directory, and still holding exactly
+// the appended bytes.
 func (change gitExcludeChange) rollback() (returnErr error) {
-	if change.directoryIdentity == nil && change.identity == nil {
+	repository := change.repository
+	if repository == nil || repository.common == nil {
 		return nil
 	}
-	directory, err := openGitExcludeDirectory(change.path, false)
+	// Nothing was appended and no directory was created: nothing to undo.
+	if change.identity == nil && !repository.createdInfo {
+		return nil
+	}
+	err := repository.confirmInfoBinding()
 	if err != nil {
-		if change.createdDirectory && errors.Is(err, os.ErrNotExist) {
+		if repository.createdInfo && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("open exclude directory for rollback: %w", err)
 	}
-	if change.directoryIdentity != nil && !os.SameFile(change.directoryIdentity, directory.identity) {
-		return errors.Join(fmt.Errorf("exclude directory identity changed after update"), directory.root.Close())
-	}
-	if change.directoryIdentity == nil {
-		change.directoryIdentity = directory.identity
-	}
-	root := directory.root
-	rootClosed := false
-	defer func() {
-		if !rootClosed {
-			returnErr = errors.Join(returnErr, root.Close())
+	// A change that has not opened the info directory yet (nothing was
+	// appended) reaches it through the retained common handle.
+	if repository.info == nil {
+		if err := repository.openInfo(false); err != nil {
+			return fmt.Errorf("open exclude directory for rollback: %w", err)
 		}
-	}()
-	closeRoot := func() error {
-		if rootClosed {
-			return nil
-		}
-		rootClosed = true
-		return root.Close()
 	}
 	if change.identity == nil {
-		if err := closeRoot(); err != nil {
-			return fmt.Errorf("close exclude directory before rollback: %w", err)
-		}
-		return change.rollbackCreatedDirectory()
+		return repository.removeCreatedInfo()
 	}
+	root := repository.info
 	const name = "exclude"
+
 	current, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := closeRoot(); err != nil {
-			return fmt.Errorf("close exclude directory before rollback: %w", err)
-		}
-		return change.rollbackCreatedDirectory()
+		return repository.removeCreatedInfo()
 	}
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(change.identity, current) {
 		return fmt.Errorf("exclude file identity changed after update")
@@ -93,10 +89,7 @@ func (change gitExcludeChange) rollback() (returnErr error) {
 		if err := root.Remove(name); err != nil {
 			return fmt.Errorf("remove created exclude during rollback: %w", err)
 		}
-		if err := closeRoot(); err != nil {
-			return fmt.Errorf("close exclude directory before rollback: %w", err)
-		}
-		return change.rollbackCreatedDirectory()
+		return repository.removeCreatedInfo()
 	}
 	if err := file.Truncate(change.originalSize); err != nil {
 		return fmt.Errorf("truncate exclude during rollback: %w", err)
@@ -107,52 +100,78 @@ func (change gitExcludeChange) rollback() (returnErr error) {
 	return nil
 }
 
-func (change gitExcludeChange) rollbackCreatedDirectory() (returnErr error) {
-	if !change.createdDirectory {
+// removeCreatedInfo removes an info directory that this repository created,
+// through the retained common handle and only while it is empty. The info
+// handle is closed first so that it cannot keep the directory in use.
+func (repository *gitExcludeRepository) removeCreatedInfo() error {
+	if !repository.createdInfo {
 		return nil
 	}
-	directory, err := openGitExcludeDirectory(change.path, false)
+	err := repository.confirmInfoBinding()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("open created exclude directory for rollback: %w", err)
 	}
-	if !os.SameFile(change.directoryIdentity, directory.identity) {
-		return errors.Join(fmt.Errorf("created exclude directory identity changed before rollback"), directory.root.Close())
+	if repository.info != nil {
+		if err := repository.requireEmptyInfo(); err != nil {
+			return err
+		}
+		if err := repository.info.Close(); err != nil {
+			repository.info = nil
+			return fmt.Errorf("close exclude directory before rollback: %w", err)
+		}
+		repository.info = nil
 	}
-	opened, err := directory.root.Open(".")
+	if err := repository.common.Remove("info"); err != nil {
+		return fmt.Errorf("remove created exclude directory during rollback: %w", err)
+	}
+	return nil
+}
+
+// requireEmptyInfo fails when the retained info directory holds an entry.
+func (repository *gitExcludeRepository) requireEmptyInfo() error {
+	opened, err := repository.info.Open(".")
 	if err != nil {
-		return errors.Join(fmt.Errorf("inspect created exclude directory: %w", err), directory.root.Close())
+		return fmt.Errorf("inspect created exclude directory: %w", err)
 	}
 	entries, readErr := opened.ReadDir(1)
-	closeFileErr := opened.Close()
-	closeRootErr := directory.root.Close()
+	closeErr := opened.Close()
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return errors.Join(fmt.Errorf("inspect created exclude directory: %w", readErr), closeFileErr, closeRootErr)
+		return errors.Join(fmt.Errorf("inspect created exclude directory: %w", readErr), closeErr)
 	}
-	if closeFileErr != nil || closeRootErr != nil {
-		return errors.Join(closeFileErr, closeRootErr)
+	if closeErr != nil {
+		return closeErr
 	}
 	if len(entries) != 0 {
 		return fmt.Errorf("created exclude directory contains concurrent data")
 	}
+	return nil
+}
 
-	commonPath := filepath.Dir(filepath.Dir(filepath.Clean(change.path)))
-	common, err := os.OpenRoot(commonPath)
-	if err != nil {
-		return fmt.Errorf("open Git common directory for rollback: %w", err)
-	}
-	defer func() { returnErr = errors.Join(returnErr, common.Close()) }()
-	current, err := common.Lstat("info")
-	if errors.Is(err, os.ErrNotExist) {
+// validateBinding confirms through the retained handles that the marker is
+// still the verified Git metadata directory, that its info directory is
+// still the one that was opened, and that the exclude file is still the
+// file that was appended to. It runs after the last Git probe, so that a
+// binding lost while Git ran is observed before init succeeds.
+func (change gitExcludeChange) validateBinding() error {
+	repository := change.repository
+	if repository == nil {
 		return nil
 	}
-	if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(change.directoryIdentity, current) {
-		return fmt.Errorf("created exclude directory identity changed before removal")
+	marker, err := repository.marker.owner.Lstat(".git")
+	if err != nil || !isPlainDirectory(marker) || !os.SameFile(marker, repository.commonIdentity) {
+		return errGitExcludeBindingChanged
 	}
-	if err := common.Remove("info"); err != nil {
-		return fmt.Errorf("remove created exclude directory during rollback: %w", err)
+	if err := repository.confirmInfoBinding(); err != nil {
+		return errGitExcludeBindingChanged
+	}
+	if change.identity != nil {
+		exclude, err := repository.info.Lstat("exclude")
+		if err != nil || !exclude.Mode().IsRegular() || !os.SameFile(exclude, change.identity) {
+			return errGitExcludeBindingChanged
+		}
 	}
 	return nil
 }
