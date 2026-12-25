@@ -129,10 +129,10 @@ func establishOutputDir(path, repoRoot string, hooks outputSetupHooks) (*outputD
 
 // prepareParent walks down from the anchor and checks the source identity
 // before the platform establishment code creates anything.
-func (o *outputDir) prepareParent(repoRoot string, checkAncestor func(os.FileInfo) error) error {
-	parent, err := walkOutputParent(o.parentPath, func(_ int, fi os.FileInfo) error {
+func (o *outputDir) prepareParent(repoRoot string, checkAncestor func(*os.Root, os.FileInfo) error) error {
+	parent, err := walkOutputParent(o.parentPath, func(_ int, opened *os.Root, fi os.FileInfo) error {
 		if checkAncestor != nil {
-			if err := checkAncestor(fi); err != nil {
+			if err := checkAncestor(opened, fi); err != nil {
 				return err
 			}
 		}
@@ -254,7 +254,7 @@ func (o *outputDir) verify() {
 
 func (o *outputDir) verifyBinding() error {
 	levels := 0
-	root, err := walkOutputParent(o.parentPath, func(n int, fi os.FileInfo) error {
+	root, err := walkOutputParent(o.parentPath, func(n int, _ *os.Root, fi os.FileInfo) error {
 		levels = n + 1
 		if n >= len(o.chain) || !os.SameFile(fi, o.chain[n]) {
 			return errors.New("no longer the directory recorded at establishment")
@@ -312,13 +312,13 @@ var errChangedWhileExamined = errors.New("changed while it was being examined")
 // walkOutputParent walks the resolved directory path parentPath from its
 // anchor, every step through a handle: the anchor is opened and stated, then
 // each component is stated with a rooted Lstat, must be a real directory, is
-// opened as a root, and must have the stated identity. visit receives the
-// identity of every level, the anchor included, taken from the opened handle.
+// opened as a root, and must have the stated identity. visit borrows the
+// opened root and its identity at every level, including the anchor.
 // The returned root is the last level and belongs to the caller; every other
 // root is closed before returning, whatever the outcome, so that never more
 // than two are open at a time. Every level must be readable: opening it as a
 // root needs read permission, not only search permission.
-func walkOutputParent(parentPath string, visit func(level int, fi os.FileInfo) error) (*os.Root, error) {
+func walkOutputParent(parentPath string, visit func(level int, opened *os.Root, fi os.FileInfo) error) (*os.Root, error) {
 	anchor, rest, err := splitOutputParent(parentPath)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", parentPath, err)
@@ -332,7 +332,7 @@ func walkOutputParent(parentPath string, visit func(level int, fi os.FileInfo) e
 		_ = cur.Close()
 		return nil, err
 	}
-	if err := visit(0, info); err != nil {
+	if err := visit(0, cur, info); err != nil {
 		_ = cur.Close()
 		return nil, fmt.Errorf("%s: %w", anchor, err)
 	}
@@ -347,7 +347,7 @@ func walkOutputParent(parentPath string, visit func(level int, fi os.FileInfo) e
 			_ = cur.Close()
 			return nil, fmt.Errorf("%s: %w", at, err)
 		}
-		if err := visit(level+1, info); err != nil {
+		if err := visit(level+1, next, info); err != nil {
 			_ = next.Close()
 			_ = cur.Close()
 			return nil, fmt.Errorf("%s: %w", at, err)

@@ -106,11 +106,23 @@ func establishmentTrust(o *outputDir, repoRoot string, hooks outputSetupHooks) e
 			return err
 		}
 	}
-	if err := o.openRetainedChild(created); err != nil {
+	if err := o.acceptWindowsOutputDir(created); err != nil {
 		return err
 	}
 	o.establishmentVerified = true
 	return nil
+}
+
+func (o *outputDir) acceptWindowsOutputDir(created *os.File) error {
+	descriptor, err := readWindowsFileSecurity(created)
+	if err != nil {
+		return o.privateDirectoryError(err)
+	}
+	defer syscall.LocalFree(descriptor.handle)
+	if descriptor.dacl == nil || descriptor.control&seDACLProtected == 0 {
+		return o.privateDirectoryError(errors.New("Windows did not apply a protected DACL"))
+	}
+	return o.openRetainedChild(created)
 }
 
 func requireLocalNTFS(parent *os.File) error {
