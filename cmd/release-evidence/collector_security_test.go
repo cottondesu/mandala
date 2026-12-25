@@ -785,7 +785,7 @@ func TestCollectBindingLostAncestorSwap(t *testing.T) {
 					if err := reproMoveDir(t, parent, moved); err != nil {
 						return err
 					}
-					return os.Rename(decoyParent, parent)
+					return reproReplaceDir(t, decoyParent, parent)
 				}, func() string { return decoy },
 				func() string { return filepath.Join(parent, "evidence") }, // where the decoy sits once swapped in
 				func() string { return filepath.Join(moved, "evidence") }
@@ -809,8 +809,15 @@ func TestCollectBindingLostAncestorSwap(t *testing.T) {
 			r, swapped, swapErr := reproSwapRunner(swap)
 			c := reproCollector(out, root, r)
 			err := reproCollect(t, c)
-			if reproCheckSwap(t, *swapped, *swapErr, len(r.calls)) {
+			if refusal := reproCheckSwap(t, *swapped, *swapErr, len(r.calls)); refusal != nil {
+				if err != nil {
+					t.Fatalf("Collect error = %v, want nil after a refused move", err)
+				}
 				reproAssertCompletedAtOrigin(t, c, out)
+				if foreignBefore != nil {
+					reproAssertUntouched(t, foreignBefore(), before, reproContractRedirect)
+				}
+				refusal.requireMoveAfterCollection(t, out)
 				return
 			}
 			if err != nil {
@@ -840,7 +847,7 @@ func TestCollectBindingLostChildSwap(t *testing.T) {
 		plant func(t *testing.T, base, published string) string
 	}{
 		{"real directory", func(t *testing.T, base, published string) string {
-			if err := os.Rename(reproDir(t, base, "decoy"), published); err != nil {
+			if err := reproReplaceDir(t, reproDir(t, base, "decoy"), published); err != nil {
 				t.Fatal(err)
 			}
 			reproSentinelFile(t, published)
@@ -863,16 +870,18 @@ func TestCollectBindingLostChildSwap(t *testing.T) {
 				t.Fatalf("an unchanged path latched the binding: %v", out.bindingErr)
 			}
 			if err := reproMoveDir(t, out.path, filepath.Join(base, "evidence-moved")); err != nil {
-				if errors.Is(err, errReproSharingDenied) {
-					reproSharingDeniedControl(t, t.TempDir())
+				var refusal *reproMoveRefusal
+				if errors.As(err, &refusal) {
 					out.verify()
 					if out.bindingErr != nil {
 						t.Fatalf("the published path was never replaced, yet the binding latched: %v", out.bindingErr)
 					}
+					refusal.requireMoveAfterCollection(t, out)
 					return
 				}
 				t.Fatal(err)
 			}
+			t.Logf("MANDALA_MOVE_PATH=moved test=%s", t.Name())
 			guarded := tc.plant(t, base, out.path)
 			var guardedBefore string
 			if guarded != "" {
@@ -930,28 +939,29 @@ func TestCollectBindingFailureIsLatched(t *testing.T) {
 				if hookErr != nil {
 					return
 				}
-				hookErr = os.Rename(decoy, out.path)
+				hookErr = reproReplaceDir(t, decoy, out.path)
 				swapped = hookErr == nil
 			case 2:
-				hookErr = os.Rename(out.path, decoy)
+				hookErr = reproReplaceDir(t, out.path, decoy)
 				if hookErr != nil {
 					return
 				}
-				hookErr = reproMoveDir(t, moved, out.path)
+				hookErr = reproReplaceDir(t, moved, out.path)
 			}
 		}
 		c := reproCollector(out, root, r)
 		err := reproCollect(t, c)
-		if !swapped {
-			if errors.Is(hookErr, errReproSharingDenied) {
-				reproSharingDeniedControl(t, t.TempDir())
-				if err != nil {
-					t.Fatalf("Collect error = %v", err)
-				}
-				reproAssertCompletedAtOrigin(t, c, out)
-				reproAssertUntouched(t, decoy, before, reproContractRedirect)
-				return
+		var refusal *reproMoveRefusal
+		if !swapped && errors.As(hookErr, &refusal) {
+			if err != nil {
+				t.Fatalf("Collect error = %v", err)
 			}
+			reproAssertCompletedAtOrigin(t, c, out)
+			reproAssertUntouched(t, decoy, before, reproContractRedirect)
+			refusal.requireMoveAfterCollection(t, out)
+			return
+		}
+		if !swapped {
 			t.Fatalf("the output directory entry was never replaced: %v", hookErr)
 		}
 		if err != nil {
@@ -960,6 +970,7 @@ func TestCollectBindingFailureIsLatched(t *testing.T) {
 		if hookErr != nil {
 			t.Fatalf("restoring the published path: %v", hookErr)
 		}
+		t.Logf("MANDALA_MOVE_PATH=moved test=%s", t.Name())
 		// The published path leads to the pinned directory again ...
 		entry, err := os.Lstat(out.path)
 		if err != nil || !os.SameFile(entry, out.childID) {
@@ -996,19 +1007,28 @@ func TestCollectBindingFailureIsLatched(t *testing.T) {
 		}
 		c := reproCollector(out, root, r)
 		err := collectWith(t, c, ctx)
-		if !swapped {
-			if errors.Is(hookErr, errReproSharingDenied) {
-				reproSharingDeniedControl(t, t.TempDir())
-				if err != nil {
-					t.Fatalf("Collect error = %v", err)
-				}
-				return
+		var refusal *reproMoveRefusal
+		if !swapped && errors.As(hookErr, &refusal) {
+			if err != nil {
+				t.Fatalf("Collect error = %v", err)
 			}
+			m := c.Manifest()
+			if !m.Interrupted || m.ReleaseStatus != StatusBLOCKED || out.bindingErr != nil {
+				t.Errorf("interrupted collection at the original path: interrupted=%v, status=%q, binding error=%v", m.Interrupted, m.ReleaseStatus, out.bindingErr)
+			}
+			if onDisk := readManifest(t, out.path); !onDisk.Interrupted {
+				t.Error("interrupted collection at the original path did not persist the interrupt")
+			}
+			refusal.requireMoveAfterCollection(t, out)
+			return
+		}
+		if !swapped {
 			t.Fatalf("the output directory entry was never replaced: %v", hookErr)
 		}
 		if err != nil {
 			t.Fatalf("%s: Collect error = %v, want nil", reproContractBinding, err)
 		}
+		t.Logf("MANDALA_MOVE_PATH=moved test=%s", t.Name())
 		m := c.Manifest()
 		if !m.Interrupted {
 			t.Errorf("the interrupt flag was cleared by the latched binding")

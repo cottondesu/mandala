@@ -52,11 +52,6 @@ const (
 		"and the run's complete evidence must exist in the directory this run wrote to"
 )
 
-// errReproSharingDenied reports that Windows refused to rename a directory
-// this code holds a handle on. reproMoveDir returns it only for the exact
-// native sharing violation on that exact rename.
-var errReproSharingDenied = errors.New("the platform refused to rename a directory this code holds a handle on")
-
 // reproSnapshot describes a directory tree: entry names, types, modes, sizes,
 // file modification times and file contents. Two equal snapshots mean that no
 // entry in the tree was created, removed, renamed or replaced and that no file
@@ -212,30 +207,6 @@ func reproCollect(t *testing.T, c *Collector) error {
 	}
 }
 
-// reproMoveDir renames a directory this code may hold a handle on. Windows can
-// refuse that with a sharing violation. Only that exact native error on this
-// exact rename is tolerated, and it is reported as errReproSharingDenied so the
-// caller takes the sharing-denied branch. Every other error is returned as is.
-func reproMoveDir(t *testing.T, from, to string) error {
-	t.Helper()
-	err := os.Rename(from, to)
-	if err != nil && runtime.GOOS == "windows" && isSharingViolation(err) {
-		return fmt.Errorf("%w: rename %s to %s: %v", errReproSharingDenied, from, to, err)
-	}
-	return err
-}
-
-// reproSharingDeniedControl is run whenever a scenario took the sharing-denied
-// branch: the same rename of a directory no handle is held on must succeed,
-// otherwise the refusal says nothing about the held handle.
-func reproSharingDeniedControl(t *testing.T, base string) {
-	t.Helper()
-	from := reproDir(t, base, "control-unheld")
-	if err := os.Rename(from, from+"-moved"); err != nil {
-		t.Fatalf("sharing-denied control: renaming a directory no handle is held on failed too (%v); the refused rename proves nothing here", err)
-	}
-}
-
 // reproSwapRunner returns a scripted runner whose first call, which follows
 // the first persist(), performs the swap: the output directory is established
 // and no capture has been written yet.
@@ -253,23 +224,21 @@ func reproSwapRunner(swap func() error) (r *scriptedRunner, swapped *bool, swapE
 	return r, &happened, &failure
 }
 
-// reproCheckSwap reports whether the swap really happened during the run, so a
-// test cannot pass because the scenario was never built. It returns true only
-// when the exact rename of the held directory was refused with the native
-// sharing violation, after running the control for that branch.
-func reproCheckSwap(t *testing.T, swapped bool, swapErr error, calls int) (sharingDenied bool) {
+// reproCheckSwap reports a proved refusal for the caller to verify.
+func reproCheckSwap(t *testing.T, swapped bool, swapErr error, calls int) *reproMoveRefusal {
 	t.Helper()
 	if !swapped {
 		t.Fatalf("the output directory entry was never replaced (%d runner calls)", calls)
 	}
 	if swapErr == nil {
-		return false
+		t.Logf("MANDALA_MOVE_PATH=moved test=%s", t.Name())
+		return nil
 	}
-	if !errors.Is(swapErr, errReproSharingDenied) {
+	var refusal *reproMoveRefusal
+	if !errors.As(swapErr, &refusal) {
 		t.Fatalf("replace the output directory entry: %v", swapErr)
 	}
-	reproSharingDeniedControl(t, t.TempDir())
-	return true
+	return refusal
 }
 
 // reproLatchReason is the reason text of the design for a lost binding.
@@ -362,21 +331,25 @@ func reproAssertCompleteEvidence(t *testing.T, dir string, m *Manifest, wantCapt
 	}
 }
 
-// reproAssertCompletedAtOrigin is the sharing-denied branch: the rename was
+// reproAssertCompletedAtOrigin is the refused-move branch: the rename was
 // refused, the published path still leads to the directory this run wrote to,
 // and the run completed there without a latch.
 func reproAssertCompletedAtOrigin(t *testing.T, c *Collector, out *outputDir) {
 	t.Helper()
 	m := c.Manifest()
+	identity, err := reproDirectoryIdentity(out.path)
+	if err != nil || !os.SameFile(out.childID, identity) {
+		t.Errorf("refused move: the published path no longer leads to the retained directory: %v", err)
+	}
 	if m.ReleaseStatus != StatusPASS || out.bindingErr != nil {
-		t.Errorf("sharing-denied branch: release status = %q, latched error = %v; want PASS and no latch because the published path was never replaced", m.ReleaseStatus, out.bindingErr)
+		t.Errorf("refused move: release status = %q, latched error = %v; want PASS and no latch because the published path was never replaced", m.ReleaseStatus, out.bindingErr)
 	}
 	entries, err := os.ReadDir(out.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 26 { // 12 records with .stdout and .stderr, manifest.json, summary.md
-		t.Errorf("sharing-denied branch: %d entries in the evidence directory, want 26", len(entries))
+		t.Errorf("refused move: %d entries in the evidence directory, want 26", len(entries))
 	}
 	reproAssertCompleteEvidence(t, out.path, m, 24)
 }
@@ -426,7 +399,6 @@ func TestSecurityReproOutputDirectoryReplacement(t *testing.T) {
 			decoy := reproDir(t, reproDir(t, base, "decoy-parent"), "evidence")
 			reproSentinelFile(t, decoy)
 			link := filepath.Join(base, "planted-link")
-			reproSymlink(t, filepath.Dir(decoy), link)
 			moved := filepath.Join(base, "parent-moved", "evidence")
 			return reproScenario{
 				decoy:    decoy,
@@ -435,6 +407,9 @@ func TestSecurityReproOutputDirectoryReplacement(t *testing.T) {
 				swap: func() error {
 					if err := reproMoveDir(t, parent, filepath.Join(base, "parent-moved")); err != nil {
 						return err
+					}
+					if err := os.Symlink(filepath.Dir(decoy), link); err != nil {
+						return fmt.Errorf("plant ancestor replacement symlink: %w", err)
 					}
 					return os.Rename(link, parent)
 				},
@@ -453,7 +428,7 @@ func TestSecurityReproOutputDirectoryReplacement(t *testing.T) {
 					if err := reproMoveDir(t, outDir, moved); err != nil {
 						return err
 					}
-					return os.Rename(decoy, outDir)
+					return reproReplaceDir(t, decoy, outDir)
 				},
 			}
 		}},
@@ -467,9 +442,13 @@ func TestSecurityReproOutputDirectoryReplacement(t *testing.T) {
 			c := reproCollector(out, root, r)
 			err := reproCollect(t, c)
 			t.Logf("Collect error: %v; runner calls: %d", err, len(r.calls))
-			if reproCheckSwap(t, *swapped, *swapErr, len(r.calls)) {
+			if refusal := reproCheckSwap(t, *swapped, *swapErr, len(r.calls)); refusal != nil {
+				if err != nil {
+					t.Fatalf("Collect error = %v, want nil after a refused move", err)
+				}
 				reproAssertCompletedAtOrigin(t, c, out)
 				reproAssertUntouched(t, sc.decoy, before, reproContractRedirect)
+				refusal.requireMoveAfterCollection(t, out)
 				return
 			}
 			// Reports continue through the retained directory: Collect itself does not fail.
@@ -519,15 +498,19 @@ func TestSecurityReproPlantedSymlink(t *testing.T) {
 				if err := reproMoveDir(t, out.path, moved); err != nil {
 					return err
 				}
-				return os.Rename(attackerDir, out.path)
+				return reproReplaceDir(t, attackerDir, out.path)
 			})
 			c := reproCollector(out, root, r)
 			err := reproCollect(t, c)
 			t.Logf("Collect error: %v; runner calls: %d", err, len(r.calls))
-			if reproCheckSwap(t, *swapped, *swapErr, len(r.calls)) {
+			if refusal := reproCheckSwap(t, *swapped, *swapErr, len(r.calls)); refusal != nil {
+				if err != nil {
+					t.Fatalf("Collect error = %v, want nil after a refused move", err)
+				}
 				reproAssertCompletedAtOrigin(t, c, out)
 				reproAssertUntouched(t, victimDir, before, reproContractPlantedLink)
 				reproAssertUntouched(t, attackerDir, attackerBefore, reproContractRedirect)
+				refusal.requireMoveAfterCollection(t, out)
 				return
 			}
 			reproAssertUntouched(t, victimDir, before, reproContractPlantedLink)

@@ -12,9 +12,18 @@ import (
 const errorSharingViolation = syscall.Errno(32)
 
 // isSharingViolation reports whether err is the native ERROR_SHARING_VIOLATION
-// (32). It is the only error a test tolerates on the exact rename of a
-// directory this code holds a handle on, and it then takes the sharing-denied
-// branch with a control. ERROR_ACCESS_DENIED is never tolerated.
+// (32), as used by the Windows output-directory setup fixtures.
 func isSharingViolation(err error) bool {
 	return errors.Is(err, errorSharingViolation)
+}
+
+func nativeReproMoveErrno(err error) (syscall.Errno, string) {
+	switch {
+	case errors.Is(err, syscall.ERROR_ACCESS_DENIED):
+		return syscall.ERROR_ACCESS_DENIED, "ERROR_ACCESS_DENIED"
+	case isSharingViolation(err):
+		return errorSharingViolation, "ERROR_SHARING_VIOLATION"
+	default:
+		return 0, ""
+	}
 }
