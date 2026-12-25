@@ -658,6 +658,41 @@ func keepCIFixture(t *testing.T, fixture ciFixture, stream string, result ciVeri
 	}
 }
 
+// parseCIListOutput accepts either line ending and removes one final line
+// terminator. All other whitespace and any empty lines remain for comparison.
+func parseCIListOutput(stdout string) []string {
+	stdout = strings.ReplaceAll(stdout, "\r\n", "\n")
+	return strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+}
+
+func TestCIWindowsRequiredListOutput(t *testing.T) {
+	const first, second = "pkg TestA", "pkg TestB"
+	want := []string{first, second}
+	for _, row := range []struct {
+		name   string
+		stdout string
+		match  bool
+	}{
+		{"LF", first + "\n" + second + "\n", true},
+		{"CRLF", first + "\r\n" + second + "\r\n", true},
+		{"bare_CR", first + "\r" + second + "\n", false},
+		{"trailing_space", first + " \n" + second + "\n", false},
+		{"tab_in_name", "pkg\tTestA\n" + second + "\n", false},
+		{"blank_line", first + "\n\n" + second + "\n", false},
+		{"trailing_blank_line", first + "\n" + second + "\n\n", false},
+		{"missing_name", first + "\n", false},
+		{"duplicate_name", first + "\n" + first + "\n" + second + "\n", false},
+		{"reordered_names", second + "\n" + first + "\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := parseCIListOutput(row.stdout)
+			if slices.Equal(got, want) != row.match {
+				t.Fatalf("parsed --list output %q, want equality with %q to be %t", got, want, row.match)
+			}
+		})
+	}
+}
+
 func TestCIWindowsRequiredVerifierFixtures(t *testing.T) {
 	verifier := readCIVerifier(t)
 	python := findCIPython(t)
@@ -667,23 +702,42 @@ func TestCIWindowsRequiredVerifierFixtures(t *testing.T) {
 		t.Fatalf("write the verifier script: %v", err)
 	}
 
-	t.Run("list", func(t *testing.T) {
-		result := runCIVerifier(t, python, script, t.TempDir(), "--list")
-		var want []string
-		for _, name := range verifier.names {
-			want = append(want, name.String())
-		}
-		slices.Sort(want)
-		got := strings.FieldsFunc(result.stdout, func(r rune) bool { return r == '\n' })
+	want := make([]string, 0, len(verifier.names))
+	for _, name := range verifier.names {
+		want = append(want, name.String())
+	}
+	slices.Sort(want)
+	checkList := func(t *testing.T, result ciVerifierResult) {
+		t.Helper()
+		got := parseCIListOutput(result.stdout)
 		if result.code != 0 || result.stderr != "" || !slices.Equal(got, want) {
 			t.Fatalf("--list: exit=%d stderr=%q\n got %d names\nwant %d names",
 				result.code, result.stderr, len(got), len(want))
 		}
+	}
+	t.Run("list", func(t *testing.T) {
+		result := runCIVerifier(t, python, script, t.TempDir(), "--list")
+		checkList(t, result)
 		if evidence := os.Getenv(ciEvidenceEnv); evidence != "" {
 			path := filepath.Join(evidence, "list.txt")
 			if err := os.MkdirAll(evidence, 0o700); err == nil {
 				_ = os.WriteFile(path, []byte(result.stdout), 0o600)
 			}
+		}
+	})
+	t.Run("list_CRLF", func(t *testing.T) {
+		const crlfStdout = `import io
+import sys
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding=sys.stdout.encoding, newline="\r\n")
+`
+		crlfScript := filepath.Join(root, "verify-crlf.py")
+		if err := os.WriteFile(crlfScript, []byte(crlfStdout+verifier.script), 0o600); err != nil {
+			t.Fatalf("write the CRLF verifier script: %v", err)
+		}
+		result := runCIVerifier(t, python, crlfScript, t.TempDir(), "--list")
+		checkList(t, result)
+		if count := strings.Count(result.stdout, "\r\n"); count != len(want) {
+			t.Fatalf("--list: got %d CRLF line endings, want %d", count, len(want))
 		}
 	})
 
