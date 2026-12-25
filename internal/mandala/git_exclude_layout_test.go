@@ -16,9 +16,9 @@ import (
 // commondir redirects (design section 8, Finding D). init writes nothing to
 // such metadata. What init does instead comes from one decision function:
 // by default (the omission variant, Variant 2) init succeeds with one notice
-// on stderr, whose stream is pending owner confirmation, and when the
-// refusal variant is selected init refuses. Every fixture is synthetic and
-// lives in t.TempDir; nothing here uses the network.
+// on stderr, whose stream the owner confirmed for v0.5.2 (R4, Decision 5),
+// and when the refusal variant is selected init refuses. Every fixture is
+// synthetic and lives in t.TempDir(); nothing here uses the network.
 
 // unverifiedLayoutFragment is the stable fragment shared by the refusal and
 // the notice.
@@ -359,8 +359,9 @@ func runUnverifiedLayoutCommand(t *testing.T, build func(t *testing.T) unverifie
 
 // TestInitUnverifiedGitLayoutNoticesByDefault fixes the default decision:
 // init omits the exclude edit and reports one notice instead of refusing.
-// The stream of that notice is pending owner confirmation, so this test pins
-// the decision and the text only.
+// The stream of that notice is stderr (owner Decision 5); the command layer
+// is covered by TestInitUnverifiedGitLayoutNoticesThroughCommandByDefault,
+// so this test pins the decision and the text only.
 func TestInitUnverifiedGitLayoutNoticesByDefault(t *testing.T) {
 	if gitExcludeLayoutVariant != gitExcludeLayoutOmit {
 		t.Fatalf("default decision for an unverified Git layout = %d, want the omission with a notice (%d)",
