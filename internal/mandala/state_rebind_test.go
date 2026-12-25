@@ -45,21 +45,21 @@ func testProjectPathRebind(t *testing.T, viaSymlink bool) {
 		requireSymlinks(t, f.base)
 	}
 	input := writeBatchFile(t, batchDocument(batchAdd("beta")))
-	requireSaveRefusesRebind(t, rebindContract+" (project path rebound between load and save)", f, projectPathRebind(viaSymlink), func() (int, string, string) {
-		return runBatchCommand(f.p1, "", "--file", input)
+	requireSaveRefusesRebind(t, rebindContract+" (project path rebound between load and save)", f, projectPathRebind(viaSymlink), func(root string) (int, string, string) {
+		return runBatchCommand(root, "", "--file", input)
 	})
 }
 
 // rebindProjectPath moves base/real to base/moved and rebinds base/real to the
 // decoy, by symlink or by renaming a staged real directory into place.
-func rebindProjectPath(base string, viaSymlink bool) error {
-	if err := os.Rename(filepath.Join(base, "real"), filepath.Join(base, "moved")); err != nil {
+func rebindProjectPath(swap *stateFixtureSwap, base string, viaSymlink bool) error {
+	if moved, err := swap.move(filepath.Join(base, "real"), filepath.Join(base, "moved")); !moved {
 		return err
 	}
 	if viaSymlink {
 		return os.Symlink(filepath.Join(base, "decoy"), filepath.Join(base, "real"))
 	}
-	return os.Rename(filepath.Join(base, "stage"), filepath.Join(base, "real"))
+	return swap.replace(filepath.Join(base, "stage"), filepath.Join(base, "real"))
 }
 
 // TestB2StateDirectoryEntryRebind keeps the project path and swaps only the
@@ -81,23 +81,23 @@ func testStateDirectoryRebind(t *testing.T, viaSymlink bool) {
 		requireSymlinks(t, f.base)
 	}
 	input := writeBatchFile(t, batchDocument(batchAdd("beta")))
-	requireSaveRefusesRebind(t, rebindContract+" (.mandala directory entry rebound between load and save)", f, stateDirectoryRebind(viaSymlink), func() (int, string, string) {
-		return runBatchCommand(f.p1, "", "--file", input)
+	requireSaveRefusesRebind(t, rebindContract+" (.mandala directory entry rebound between load and save)", f, stateDirectoryRebind(viaSymlink), func(root string) (int, string, string) {
+		return runBatchCommand(root, "", "--file", input)
 	})
 }
 
 // rebindStateDirectory moves <p1>/.mandala to <p1>/.mandala.old and puts
 // another directory at the same entry: a symlink to decoyDir, or the staged
 // real directory holding state.json.
-func rebindStateDirectory(p1, decoyDir, stage string, viaSymlink bool) error {
+func rebindStateDirectory(swap *stateFixtureSwap, p1, decoyDir, stage string, viaSymlink bool) error {
 	dir := filepath.Join(p1, ".mandala")
-	if err := os.Rename(dir, dir+".old"); err != nil {
+	if moved, err := swap.move(dir, dir+".old"); !moved {
 		return err
 	}
 	if viaSymlink {
 		return os.Symlink(decoyDir, dir)
 	}
-	return os.Rename(stage, dir)
+	return swap.replace(stage, dir)
 }
 
 // rebindPair is the fixture of a rebind test: the first project, whose state
@@ -132,7 +132,7 @@ func newRebindPair(t *testing.T, goal string, cells ...string) rebindPair {
 type rebindVariant struct {
 	name string
 	// swap performs the rebind.
-	swap func(f rebindPair) error
+	swap func(*stateFixtureSwap, rebindPair) error
 	// staged and foreign locate the other project's state file before and
 	// after the swap.
 	staged, foreign func(f rebindPair) string
@@ -152,7 +152,7 @@ func projectPathRebind(viaSymlink bool) rebindVariant {
 	if viaSymlink {
 		return rebindVariant{
 			name:    "base/real renamed to base/moved and replaced by a symlink to base/decoy",
-			swap:    func(f rebindPair) error { return rebindProjectPath(f.base, true) },
+			swap:    func(s *stateFixtureSwap, f rebindPair) error { return rebindProjectPath(s, f.base, true) },
 			staged:  func(f rebindPair) string { return f.decoyState },
 			foreign: func(f rebindPair) string { return f.decoyState },
 			own:     own,
@@ -161,7 +161,7 @@ func projectPathRebind(viaSymlink bool) rebindVariant {
 	}
 	return rebindVariant{
 		name:    "base/real renamed to base/moved and replaced by a real directory",
-		swap:    func(f rebindPair) error { return rebindProjectPath(f.base, false) },
+		swap:    func(s *stateFixtureSwap, f rebindPair) error { return rebindProjectPath(s, f.base, false) },
 		staged:  func(f rebindPair) string { return filepath.Join(f.base, "stage", "proj", ".mandala", "state.json") },
 		foreign: func(f rebindPair) string { return filepath.Join(f.base, "real", "proj", ".mandala", "state.json") },
 		own:     own,
@@ -177,16 +177,16 @@ func stateDirectoryRebind(viaSymlink bool) rebindVariant {
 	}
 	if viaSymlink {
 		v.name = ".mandala renamed to .mandala.old and replaced by a symlink to the decoy's .mandala"
-		v.swap = func(f rebindPair) error {
-			return rebindStateDirectory(f.p1, filepath.Join(f.decoy, ".mandala"), "", true)
+		v.swap = func(s *stateFixtureSwap, f rebindPair) error {
+			return rebindStateDirectory(s, f.p1, filepath.Join(f.decoy, ".mandala"), "", true)
 		}
 		v.staged = func(f rebindPair) string { return f.decoyState }
 		v.foreign = func(f rebindPair) string { return f.decoyState }
 		return v
 	}
 	v.name = ".mandala renamed to .mandala.old and replaced by a real directory"
-	v.swap = func(f rebindPair) error {
-		return rebindStateDirectory(f.p1, "", filepath.Join(f.base, "stage"), false)
+	v.swap = func(s *stateFixtureSwap, f rebindPair) error {
+		return rebindStateDirectory(s, f.p1, "", filepath.Join(f.base, "stage"), false)
 	}
 	v.staged = func(f rebindPair) string { return filepath.Join(f.base, "stage", "state.json") }
 	v.foreign = func(f rebindPair) string { return batchStatePath(f.p1) }
@@ -196,31 +196,65 @@ func stateDirectoryRebind(viaSymlink bool) rebindVariant {
 // requireSaveRefusesRebind runs command against P1 with the rebind interposed
 // between the load and the save, and checks the refusal contract on every
 // side.
-func requireSaveRefusesRebind(t *testing.T, contract string, f rebindPair, v rebindVariant, command func() (int, string, string)) {
+func requireSaveRefusesRebind(t *testing.T, contract string, f rebindPair, v rebindVariant, command func(string) (int, string, string)) {
 	t.Helper()
+	twin := filepath.Join(t.TempDir(), "proj")
+	source := batchStatePath(f.p1)
+	own := snapshotStateFile(t, source)
+	copyStateFile(t, source, batchStatePath(twin), own.mtime)
+	wantCode, wantOut, wantDiagnostics := runStateReproBounded(t, "no-rebind twin", func() (int, string, string) {
+		return command(twin)
+	})
+	if wantCode != 0 {
+		t.Fatalf("no-rebind twin: exit=%d stdout=%q stderr=%q", wantCode, wantOut, wantDiagnostics)
+	}
+	want := readBatchState(t, twin)
+
 	refusal := stateUnconfirmedDiagnostic(t, f.p1)
 	ownDirBefore := directoryIdentity(t, filepath.Join(f.p1, ".mandala"))
-	own := snapshotStateFile(t, batchStatePath(f.p1))
-	own.path = v.own(f)
-	foreign := snapshotStateFile(t, v.staged(f))
-	foreign.path = v.foreign(f)
+	staged := snapshotStateFile(t, v.staged(f))
+	decoy := snapshotStateFile(t, f.decoyState)
 
-	attempt := interposeRebind(t, func() error { return v.swap(f) })
-	code, out, diagnostics := runStateReproBounded(t, contract, command)
-	attempt.requirePerformed(t, contract, func() error { return v.swap(f) })
+	attempt := interposeRebind(t, func(s *stateFixtureSwap) error { return v.swap(s, f) })
+	code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) { return command(f.p1) })
+	if !attempt.requirePerformed(t, contract, func() {
+		if code != wantCode || out != wantOut || diagnostics != wantDiagnostics {
+			t.Errorf("%s: no-rebind twin exit=%d stdout=%q stderr=%q; got exit=%d stdout=%q stderr=%q",
+				contract, wantCode, wantOut, wantDiagnostics, code, out, diagnostics)
+		}
+		requireStateFileBytes(t, contract, source, want)
+		requireSameDirectory(t, contract, filepath.Dir(source), ownDirBefore)
+		requireNoStateTempFiles(t, contract, filepath.Dir(source))
+		requireUnmovedForeignState(t, contract, staged, decoy)
+	}) {
+		return
+	}
 
 	outcome := fmt.Sprintf("exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	t.Logf("%s; %s; command outcome %s", contract, v.name, outcome)
 
 	// The other project's state must be untouched whatever the command reports.
+	foreign := staged
+	foreign.path = v.foreign(f)
 	foreign.requireUnchanged(t, fmt.Sprintf("%s: %s; the save followed the rebound name although the load read the first project (command outcome %s)", contract, v.name, outcome))
 	requireNoStateTempFiles(t, contract+": "+v.name, filepath.Dir(foreign.path))
 
 	// A refusal writes nothing anywhere: P1 keeps its own state file, in its
 	// own .mandala directory object.
+	own.path = v.own(f)
 	own.requireUnchanged(t, contract+": "+v.name+"; the first project's own state changed")
 	requireSameDirectory(t, contract+": "+v.name+"; the first project's own .mandala directory was replaced", v.ownDir(f), ownDirBefore)
 	requireNoStateTempFiles(t, contract+": "+v.name, v.ownDir(f))
 
 	requireStateRefusal(t, contract+": "+v.name, code, out, diagnostics, refusal)
+}
+
+func requireUnmovedForeignState(t *testing.T, contract string, staged, decoy stateFileSnapshot) {
+	t.Helper()
+	staged.requireUnchanged(t, contract)
+	requireNoStateTempFiles(t, contract, filepath.Dir(staged.path))
+	if decoy.path != staged.path {
+		decoy.requireUnchanged(t, contract)
+		requireNoStateTempFiles(t, contract, filepath.Dir(decoy.path))
+	}
 }

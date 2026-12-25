@@ -118,27 +118,43 @@ func withSaveStateInterposer(t *testing.T, interpose func(p *project, s State, s
 	t.Cleanup(func() { saveState = original })
 }
 
-// windowsSharingViolation is ERROR_SHARING_VIOLATION, the only error a rebind
-// test tolerates on Windows: an open directory handle can make a rename fail
-// there (design section 6.9).
+// windowsSharingViolation is the native Windows ERROR_SHARING_VIOLATION.
 const windowsSharingViolation = syscall.Errno(32)
 
-// rebindAttempt records what an interposed rebind did.
+// rebindAttempt records the rename in the Git binding fixture.
 type rebindAttempt struct {
 	swaps int
 	err   error
 }
 
+func (a *rebindAttempt) requirePerformed(t *testing.T, contract string, control func() error) {
+	t.Helper()
+	if a.swaps != 1 {
+		t.Fatalf("%s: the save seam ran %d time(s), want 1", contract, a.swaps)
+	}
+	requireSwapSucceeded(t, contract, a.err, control)
+}
+
+type stateRebindAttempt struct {
+	swaps int
+	err   error
+	move  stateFixtureSwap
+}
+
+func (a *stateRebindAttempt) perform(rebind func(*stateFixtureSwap) error) error {
+	a.swaps++
+	a.err = rebind(&a.move)
+	return a.err
+}
+
 // interposeRebind installs a save seam that runs rebind once, after the load
 // and before the real save.
-func interposeRebind(t *testing.T, rebind func() error) *rebindAttempt {
+func interposeRebind(t *testing.T, rebind func(*stateFixtureSwap) error) *stateRebindAttempt {
 	t.Helper()
-	attempt := &rebindAttempt{}
+	attempt := &stateRebindAttempt{}
 	withSaveStateInterposer(t, func(p *project, s State, save func(*project, State) error) error {
-		attempt.swaps++
-		attempt.err = rebind()
-		if attempt.err != nil {
-			return attempt.err
+		if err := attempt.perform(rebind); err != nil {
+			return err
 		}
 		return save(p, s)
 	})
@@ -148,37 +164,32 @@ func interposeRebind(t *testing.T, rebind func() error) *rebindAttempt {
 // interposeLaterRebind installs a confirmation seam that runs the real
 // save-time confirmation and then rebind once: after the confirmation passed
 // and before the publication. The save under test is the real one.
-func interposeLaterRebind(t *testing.T, rebind func() error) *rebindAttempt {
+func interposeLaterRebind(t *testing.T, rebind func(*stateFixtureSwap) error) *stateRebindAttempt {
 	t.Helper()
-	attempt := &rebindAttempt{}
+	attempt := &stateRebindAttempt{}
 	original := confirmState
 	confirmState = func(p *project) error {
 		if err := original(p); err != nil {
 			return err
 		}
-		attempt.swaps++
-		attempt.err = rebind()
-		return attempt.err
+		return attempt.perform(rebind)
 	}
 	t.Cleanup(func() { confirmState = original })
 	return attempt
 }
 
-// requirePerformed fails the test when the rebind did not run exactly once and
-// succeed.
-func (a *rebindAttempt) requirePerformed(t *testing.T, contract string, control func() error) {
+// requirePerformed checks that the seam ran exactly once and verifies any
+// refusal before the caller can take the movable-path assertions.
+func (a *stateRebindAttempt) requirePerformed(t *testing.T, contract string, verifyRefusal func()) bool {
 	t.Helper()
 	if a.swaps != 1 {
-		t.Fatalf("%s: the save seam ran %d time(s), want 1", contract, a.swaps)
+		t.Fatalf("%s: the rebind seam ran %d time(s), want 1", contract, a.swaps)
 	}
-	requireSwapSucceeded(t, contract, a.err, control)
+	a.move.requireSwapSucceeded(t, contract, a.err, verifyRefusal)
+	return a.move.refusal == nil
 }
 
-// requireSwapSucceeded fails the test when a directory swap that ran while a
-// project handle was held did not succeed. The only tolerated failure is on
-// Windows: ERROR_SHARING_VIOLATION (32) from the exact rename performed while
-// the handle was held, and only when the control, the same swap without a
-// held handle, succeeds. Any other error fails.
+// requireSwapSucceeded serves the init and Git policy fixtures.
 func requireSwapSucceeded(t *testing.T, contract string, err error, control func() error) {
 	t.Helper()
 	if err == nil {

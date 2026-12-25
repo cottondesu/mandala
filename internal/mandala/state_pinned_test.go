@@ -26,11 +26,11 @@ func TestStateSaveRefusesRebindForEveryCommand(t *testing.T) {
 		for _, variant := range variants {
 			t.Run(command.name+"/"+variant.name, func(t *testing.T) {
 				f := newRebindPair(t, "goal A", "alpha", "beta")
-				requireSaveRefusesRebind(t, contract, f, variant, func() (int, string, string) {
+				requireSaveRefusesRebind(t, contract, f, variant, func(root string) (int, string, string) {
 					if command.batch {
-						return runBatchCommand(f.p1, "", command.args...)
+						return runBatchCommand(root, "", command.args...)
 					}
-					return runTestCommand(f.p1, command.args...)
+					return runTestCommand(root, command.args...)
 				})
 			})
 		}
@@ -98,22 +98,36 @@ func TestPinnedStateHandleWritesOnlyToOpenedDirectory(t *testing.T) {
 		t.Run("later rebind: "+variant.name, func(t *testing.T) {
 			f := newRebindPair(t, goal, "alpha")
 			ownDirBefore := directoryIdentity(t, filepath.Join(f.p1, ".mandala"))
-			foreign := snapshotStateFile(t, variant.staged(f))
-			foreign.path = variant.foreign(f)
+			staged := snapshotStateFile(t, variant.staged(f))
+			decoy := snapshotStateFile(t, f.decoyState)
 
-			attempt := interposeLaterRebind(t, func() error { return variant.swap(f) })
+			attempt := interposeLaterRebind(t, func(s *stateFixtureSwap) error { return variant.swap(s, f) })
 			code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) {
 				return runTestCommand(f.p1, "add", "beta")
 			})
-			attempt.requirePerformed(t, contract, func() error { return variant.swap(f) })
+			checkSuccess := func() {
+				if code != 0 || out != "" || diagnostics != "" {
+					t.Fatalf("%s: add after a later rebind: exit=%d stdout=%q stderr=%q", contract, code, out, diagnostics)
+				}
+			}
+			if !attempt.requirePerformed(t, contract, func() {
+				checkSuccess()
+				requireStateFileBytes(t, contract, batchStatePath(f.p1), want)
+				ownDir := filepath.Join(f.p1, ".mandala")
+				requireSameDirectory(t, contract, ownDir, ownDirBefore)
+				requireNoStateTempFiles(t, contract, ownDir)
+				requireUnmovedForeignState(t, contract, staged, decoy)
+			}) {
+				return
+			}
 
 			// The run already passed its confirmation, so it does not observe
 			// the later rebind and reports success.
-			if code != 0 || out != "" || diagnostics != "" {
-				t.Fatalf("%s: add after a later rebind: exit=%d stdout=%q stderr=%q", contract, code, out, diagnostics)
-			}
+			checkSuccess()
 			// The publication writes through the held state directory only:
 			// into the first project's directory object, at its new location.
+			foreign := staged
+			foreign.path = variant.foreign(f)
 			foreign.requireUnchanged(t, contract+": the later rebind sent the write to another project's state")
 			requireNoStateTempFiles(t, contract, filepath.Dir(foreign.path))
 			requireStateFileBytes(t, contract+": the first project's own state did not receive the write", variant.own(f), want)

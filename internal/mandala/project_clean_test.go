@@ -18,21 +18,29 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 
 	t.Run("normal clean", func(t *testing.T) {
 		root := newReproProject(t, filepath.Join(t.TempDir(), "proj"), "clean", "alpha")
-		code, out, diagnostics, swapErr := cleanWithSwapAtLoad(t, contract, root, func() error { return nil })
-		requireSwapSucceeded(t, contract, swapErr, nil)
-		if code != 0 || out != "" || diagnostics != "" {
-			t.Fatalf("clean: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
-		}
-		requireAbsent(t, contract, filepath.Join(root, ".mandala"))
+		code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) {
+			return runTestCommand(root, "clean")
+		})
+		requireCleanAtOrigin(t, contract, root, code, out, diagnostics)
 	})
 
 	t.Run("project path renamed away during the run", func(t *testing.T) {
 		base := t.TempDir()
 		root := newReproProject(t, filepath.Join(base, "real", "proj"), "clean", "alpha")
+		decoy := newReproProject(t, filepath.Join(base, "decoy", "proj"), "goal B", "decoy-cell")
+		foreign := snapshotStateFile(t, batchStatePath(decoy))
 		moved := filepath.Join(base, "moved")
-		swap := func() error { return os.Rename(filepath.Join(base, "real"), moved) }
-		code, out, diagnostics, swapErr := cleanWithSwapAtLoad(t, contract, root, swap)
-		requireSwapSucceeded(t, contract, swapErr, swap)
+		swap := func(s *stateFixtureSwap) error {
+			_, err := s.move(filepath.Join(base, "real"), moved)
+			return err
+		}
+		code, out, diagnostics, attempt := cleanWithSwapAtLoad(t, contract, root, swap)
+		if !attempt.requirePerformed(t, contract, func() {
+			requireCleanAtOrigin(t, contract, root, code, out, diagnostics)
+			requireUnmovedForeignState(t, contract, foreign, foreign)
+		}) {
+			return
+		}
 		if code != 0 || out != "" || diagnostics != "" {
 			t.Fatalf("clean: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 		}
@@ -47,17 +55,24 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 		decoy := newReproProject(t, filepath.Join(base, "decoy"), "goal B", "decoy-cell")
 		fixStateMtime(t, batchStatePath(decoy), rebindFixed)
 		copyStateFile(t, batchStatePath(decoy), filepath.Join(base, "stage", "state.json"), rebindFixed)
-		foreign := snapshotStateFile(t, filepath.Join(base, "stage", "state.json"))
-		foreign.path = batchStatePath(p1)
+		staged := snapshotStateFile(t, filepath.Join(base, "stage", "state.json"))
+		decoyBefore := snapshotStateFile(t, batchStatePath(decoy))
 		stage := filepath.Join(base, "stage")
-		swap := func() error { return rebindStateDirectory(p1, "", stage, false) }
-		code, out, diagnostics, swapErr := cleanWithSwapAtLoad(t, contract, p1, swap)
-		requireSwapSucceeded(t, contract, swapErr, swap)
+		swap := func(s *stateFixtureSwap) error { return rebindStateDirectory(s, p1, "", stage, false) }
+		code, out, diagnostics, attempt := cleanWithSwapAtLoad(t, contract, p1, swap)
+		if !attempt.requirePerformed(t, contract, func() {
+			requireCleanAtOrigin(t, contract, p1, code, out, diagnostics)
+			requireUnmovedForeignState(t, contract, staged, decoyBefore)
+		}) {
+			return
+		}
 
 		// The .mandala entry no longer leads to the directory that was read:
 		// clean refuses with the existing diagnostic.
 		requireStateRefusal(t, contract, code, out, diagnostics, "mandala: E_STATE_INVALID: project directory changed during cleanup\n")
 		// The replacement directory keeps its state file, and nothing else.
+		foreign := staged
+		foreign.path = batchStatePath(p1)
 		foreign.requireUnchanged(t, contract+": the replaced .mandala entry was removed or changed")
 		requireOnlyStateFile(t, p1)
 		// The directory that was read lost only its state file.
@@ -66,20 +81,27 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 	})
 }
 
+func requireCleanAtOrigin(t *testing.T, contract, root string, code int, out, diagnostics string) {
+	t.Helper()
+	if code != 0 || out != "" || diagnostics != "" {
+		t.Fatalf("clean: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
+	}
+	requireAbsent(t, contract, filepath.Join(root, ".mandala"))
+}
+
 // cleanWithSwapAtLoad runs `clean` in root with swap performed at the state
 // read, after the project handles are open and before anything is removed. It
-// returns the command's outcome and the swap's error.
-func cleanWithSwapAtLoad(t *testing.T, contract, root string, swap func() error) (int, string, string, error) {
+// returns the command's outcome and the attempted move.
+func cleanWithSwapAtLoad(t *testing.T, contract, root string, swap func(*stateFixtureSwap) error) (int, string, string, *stateRebindAttempt) {
 	t.Helper()
-	var swapErr error
+	attempt := &stateRebindAttempt{}
 	withStateOpenHook(t, func(*os.Root) error {
-		swapErr = swap()
-		return swapErr
+		return attempt.perform(swap)
 	})
 	code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) {
 		return runTestCommand(root, "clean")
 	})
-	return code, out, diagnostics, swapErr
+	return code, out, diagnostics, attempt
 }
 
 // requireAbsent fails the test when path exists.

@@ -1,0 +1,131 @@
+package mandala
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const windowsMoveAccessDenied = syscall.Errno(5)
+
+type stateMoveRefusal struct {
+	from, to string
+	identity os.FileInfo
+	err      error
+	errno    syscall.Errno
+	name     string
+}
+
+func stateMoveRefusalName(errno syscall.Errno) string {
+	switch errno {
+	case windowsMoveAccessDenied:
+		return "ERROR_ACCESS_DENIED"
+	case windowsSharingViolation:
+		return "ERROR_SHARING_VIOLATION"
+	default:
+		return ""
+	}
+}
+
+func (r *stateMoveRefusal) checkUnmoved() error {
+	if _, err := os.Lstat(r.to); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("destination %s must be absent: stat error %v", r.to, err)
+	}
+	info, err := readDirectoryIdentity(r.from)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(r.identity, info) {
+		return fmt.Errorf("source %s changed directory identity", r.from)
+	}
+	return nil
+}
+
+func moveStateFixtureDir(from, to string) (*stateMoveRefusal, error) {
+	identity, err := readDirectoryIdentity(from)
+	if err != nil {
+		return nil, fmt.Errorf("identify move source %s: %w", from, err)
+	}
+	err = os.Rename(from, to)
+	if err == nil {
+		return nil, nil
+	}
+	var errno syscall.Errno
+	if runtime.GOOS != "windows" || !errors.As(err, &errno) {
+		return nil, err
+	}
+	name := stateMoveRefusalName(errno)
+	if name == "" {
+		return nil, err
+	}
+	refusal := &stateMoveRefusal{from: from, to: to, identity: identity, err: err, errno: errno, name: name}
+	if proofErr := refusal.checkUnmoved(); proofErr != nil {
+		return nil, fmt.Errorf("%w; cannot verify that the move was refused: %v", err, proofErr)
+	}
+	return refusal, nil
+}
+
+type stateFixtureSwap struct {
+	refusal *stateMoveRefusal
+}
+
+func (s *stateFixtureSwap) move(from, to string) (bool, error) {
+	refusal, err := moveStateFixtureDir(from, to)
+	s.refusal = refusal
+	return refusal == nil && err == nil, err
+}
+
+func (s *stateFixtureSwap) replace(from, to string) error {
+	refusal, err := moveStateFixtureDir(from, to)
+	if refusal != nil {
+		return fmt.Errorf("install replacement after moving original: %w", refusal.err)
+	}
+	return err
+}
+
+func (s *stateFixtureSwap) requireSwapSucceeded(t *testing.T, contract string, err error, verifyRefusal func()) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: rebind fixture failed: %v", contract, err)
+	}
+	if s.refusal == nil {
+		t.Logf("MANDALA_MOVE_PATH=moved test=%s", t.Name())
+		return
+	}
+	r := s.refusal
+	t.Logf("MANDALA_MOVE_PATH=os_refused errno=%d name=%s test=%s", r.errno, r.name, t.Name())
+	verifyRefusal()
+	if proofErr := r.checkUnmoved(); proofErr != nil {
+		t.Errorf("%s: verify refused move after the command: %v (original error: %v)", contract, proofErr, r.err)
+	}
+	control, err := os.MkdirTemp(filepath.Dir(r.from), "unheld-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(control, control+"-moved"); err != nil {
+		t.Fatalf("%s: unheld move control: %v", contract, err)
+	}
+	r.requireMoveAfterCommand(t, contract)
+}
+
+func (r *stateMoveRefusal) requireMoveAfterCommand(t *testing.T, contract string) {
+	t.Helper()
+	const tries = 10
+	for attempt := 1; ; attempt++ {
+		err := os.Rename(r.from, r.to)
+		if err == nil {
+			t.Logf("%s: post-command move control succeeded after %d attempt(s)", contract, attempt)
+			return
+		}
+		var errno syscall.Errno
+		if attempt == tries || !errors.As(err, &errno) || stateMoveRefusalName(errno) == "" {
+			t.Fatalf("%s: post-command move control failed after %d attempt(s): %v", contract, attempt, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
