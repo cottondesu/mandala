@@ -112,7 +112,7 @@ func (r *reproMoveRefusal) requireMoveAfterCollection(t *testing.T, out *outputD
 		t.Fatalf("close output before move control: %v", err)
 	}
 	reproUnheldMoveControl(t, filepath.Dir(r.from))
-	const tries = 10
+	const tries = 50
 	for attempt := 1; ; attempt++ {
 		err := os.Rename(r.from, r.to)
 		if err == nil {

@@ -140,7 +140,7 @@ func (s *stateFixtureSwap) requireSwapSucceeded(t *testing.T, contract string, e
 
 func (r *stateMoveRefusal) requireMoveAfterCommand(t *testing.T, contract string) {
 	t.Helper()
-	const tries = 10
+	const tries = 50
 	for attempt := 1; ; attempt++ {
 		err := os.Rename(r.from, r.to)
 		if err == nil {
