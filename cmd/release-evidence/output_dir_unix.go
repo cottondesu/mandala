@@ -11,10 +11,14 @@ import (
 )
 
 // establishmentTrust applies the Unix owner, mode and sticky-directory rules,
-// then accepts only an output parent on a supported local file system. The
-// macOS extended-ACL check awaits the build prerequisite decision.
+// and the platform ACL rule before creating anything on a supported volume.
 func establishmentTrust(o *outputDir, repoRoot string, hooks outputSetupHooks) error {
-	if err := o.prepareParent(repoRoot, checkOutputAncestor); err != nil {
+	if err := o.prepareParent(repoRoot, func(root *os.Root, info os.FileInfo) error {
+		if err := checkOutputAncestor(info); err != nil {
+			return err
+		}
+		return verifyAncestorACL(root, info)
+	}); err != nil {
 		return err
 	}
 	if err := o.requireSupportedFilesystem(); err != nil {

@@ -83,7 +83,7 @@ func TestWalkOutputParent(t *testing.T) {
 
 	t.Run("anchor only", func(t *testing.T) {
 		var levels []int
-		root, err := walkOutputParent(anchor, func(level int, fi os.FileInfo) error {
+		root, err := walkOutputParent(anchor, func(level int, _ *os.Root, fi os.FileInfo) error {
 			if !fi.IsDir() {
 				t.Errorf("the anchor is reported as %v, want a directory", fi.Mode())
 			}
@@ -107,7 +107,7 @@ func TestWalkOutputParent(t *testing.T) {
 			names = strings.Split(rest, string(os.PathSeparator))
 		}
 		var seen []os.FileInfo
-		root, err := walkOutputParent(deep, func(level int, fi os.FileInfo) error {
+		root, err := walkOutputParent(deep, func(level int, _ *os.Root, fi os.FileInfo) error {
 			if level != len(seen) {
 				t.Fatalf("level %d visited after %d levels", level, len(seen))
 			}
@@ -149,7 +149,7 @@ func TestWalkOutputParent(t *testing.T) {
 
 	t.Run("missing component is refused", func(t *testing.T) {
 		before, countable := openDescriptorCount(t)
-		_, err := walkOutputParent(filepath.Join(base, "missing", "parent"), func(int, os.FileInfo) error { return nil })
+		_, err := walkOutputParent(filepath.Join(base, "missing", "parent"), func(int, *os.Root, os.FileInfo) error { return nil })
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("walk a path with a missing component: %v, want not-exist", err)
 		}
@@ -161,7 +161,7 @@ func TestWalkOutputParent(t *testing.T) {
 		link := filepath.Join(base, "link")
 		reproSymlink(t, target, link)
 		before, countable := openDescriptorCount(t)
-		_, err := walkOutputParent(filepath.Join(link, "parent"), func(int, os.FileInfo) error { return nil })
+		_, err := walkOutputParent(filepath.Join(link, "parent"), func(int, *os.Root, os.FileInfo) error { return nil })
 		if !errors.Is(err, errNotRealDirectory) {
 			t.Fatalf("walk a path through a link: %v, want the refusal of a link", err)
 		}
@@ -171,7 +171,7 @@ func TestWalkOutputParent(t *testing.T) {
 	t.Run("visitor failure closes every level", func(t *testing.T) {
 		errStop := errors.New("stop the walk")
 		before, countable := openDescriptorCount(t)
-		_, err := walkOutputParent(base, func(level int, _ os.FileInfo) error {
+		_, err := walkOutputParent(base, func(level int, _ *os.Root, _ os.FileInfo) error {
 			if level == 1 {
 				return errStop
 			}

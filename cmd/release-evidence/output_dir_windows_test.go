@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -102,6 +101,16 @@ func TestOutputDirWindowsAnchoredCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer created.Close()
+	owner, err := effectiveWindowsSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := readWindowsFileSecurity(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.LocalFree(d.handle)
+	assertWindowsEvidenceACL(t, d, []string{owner, "S-1-5-18", "S-1-5-32-544"}, true)
 	info, err := created.Stat()
 	if err != nil {
 		t.Fatal(err)
@@ -234,51 +243,107 @@ func TestOutputDirWindowsProtectedACL(t *testing.T) {
 		t.Fatalf("release status = %v, want PASS", c.Manifest().ReleaseStatus)
 	}
 
-	checkAccess := windowsUnrelatedAccessCheck(t)
-	for _, tc := range []struct {
-		name, path string
-		root       *os.Root
-		public     bool
-		protected  bool
-	}{
-		{name: "control directory", path: control, public: true},
-		{name: "control artifact", path: controlFile, public: true},
-		{name: "evidence directory", root: out.child, path: ".", protected: true},
-		{name: "evidence artifact", root: out.child, path: "manifest.json"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			open := os.Open
-			if tc.root != nil {
-				open = tc.root.Open
-			}
-			f, err := open(tc.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			getSecurityInfo := advapi32.NewProc("GetSecurityInfo")
-			getDescriptorControl := advapi32.NewProc("GetSecurityDescriptorControl")
-			var descriptor syscall.Handle
-			const descriptorParts = 1 | 2 | 4 // OWNER, GROUP and DACL_SECURITY_INFORMATION
-			const seFileObject = 1
-			status, _, _ := getSecurityInfo.Call(f.Fd(), seFileObject, descriptorParts,
-				0, 0, 0, 0, uintptr(unsafe.Pointer(&descriptor)))
-			runtime.KeepAlive(f)
-			if status != 0 || descriptor == 0 {
-				t.Fatalf("GetSecurityInfo: %v", syscall.Errno(status))
-			}
-			defer syscall.LocalFree(descriptor)
-			if tc.protected {
-				var control uint16
-				var revision uint32
-				ok, _, err := getDescriptorControl.Call(uintptr(descriptor), uintptr(unsafe.Pointer(&control)), uintptr(unsafe.Pointer(&revision)))
-				const seDACLProtected = 0x1000
-				if ok == 0 || control&seDACLProtected == 0 {
-					t.Fatalf("directory DACL is not protected: control %#x (%v)", control, err)
-				}
-			}
-			checkAccess(t, descriptor, tc.public)
-		})
+	reproAssertCompleteEvidence(t, out.path, c.Manifest(), 24)
+	owner, err := effectiveWindowsSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := []string{owner, "S-1-5-18", "S-1-5-32-544"} // effective user, SYSTEM, Administrators
+	checkAccess := windowsAccessChecks(t, trusted)
+	for _, path := range []string{control, controlFile} {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := readWindowsFileSecurity(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkAccess(t, d.handle, true)
+		syscall.LocalFree(d.handle)
+	}
+
+	check := func(t *testing.T, path string, directory bool) {
+		t.Helper()
+		f, err := out.child.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		d, err := readWindowsFileSecurity(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.LocalFree(d.handle)
+		assertWindowsEvidenceACL(t, d, trusted, directory)
+		checkAccess(t, d.handle, false)
+	}
+	t.Run("evidence directory", func(t *testing.T) { check(t, ".", true) })
+	entries, err := os.ReadDir(out.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		t.Run(entry.Name(), func(t *testing.T) { check(t, entry.Name(), false) })
+	}
+}
+
+// The ACL comes from the held file. Check every ACE, including SIDs that
+// would not match the unrelated Authz context used as a second check.
+func assertWindowsEvidenceACL(t *testing.T, d windowsFileSecurity, trusted []string, directory bool) {
+	t.Helper()
+	if (d.control&seDACLProtected != 0) != directory || d.dacl == nil || d.owner == nil {
+		t.Fatalf("directory=%v, descriptor control=%#x, ACL=%p, owner=%p", directory, d.control, d.dacl, d.owner)
+	}
+	principals := make(map[string]bool)
+	for _, sid := range trusted {
+		principals[sid] = false
+	}
+	owner, err := d.owner.String()
+	if _, ok := principals[owner]; err != nil || !ok || directory && owner != trusted[0] {
+		t.Fatalf("unexpected evidence owner %q (%v)", owner, err)
+	}
+	const (
+		objectAndContainerInherit = 0x03
+		inheritedACE              = 0x10
+		fileAllAccess             = 0x1f01ff
+	)
+	wantFlags := byte(inheritedACE)
+	if directory {
+		wantFlags = objectAndContainerInherit
+	}
+	getACE := advapi32.NewProc("GetAce")
+	for i := uint16(0); i < d.dacl.aceCount; i++ {
+		var ace *struct {
+			kind, flags byte
+			size        uint16
+			mask        uint32
+			sidStart    uint32
+		}
+		ok, _, err := getACE.Call(uintptr(unsafe.Pointer(d.dacl)), uintptr(i), uintptr(unsafe.Pointer(&ace)))
+		if ok == 0 || ace == nil {
+			t.Fatalf("GetAce(%d): %v", i, err)
+		}
+		const accessAllowedACE = 0
+		const inheritOnlyACE = 0x08
+		validFlags := ace.flags == wantFlags
+		if !directory {
+			validFlags = ace.flags&(inheritedACE|inheritOnlyACE) == inheritedACE
+		}
+		if ace.kind != accessAllowedACE || !validFlags || ace.mask != fileAllAccess {
+			t.Fatalf("unexpected ACE kind, inheritance or rights: %+v", *ace)
+		}
+		sid, err := (*syscall.SID)(unsafe.Pointer(&ace.sidStart)).String()
+		if _, ok := principals[sid]; err != nil || !ok {
+			t.Fatalf("unexpected ACL principal %q (%v)", sid, err)
+		}
+		principals[sid] = true
+	}
+	for sid, present := range principals {
+		if !present {
+			t.Errorf("ACL lacks the expected grant for %s", sid)
+		}
 	}
 }
 
@@ -300,7 +365,7 @@ type authzAccessReply struct {
 // Evaluate the ACL against a synthetic unrelated user and ordinary local
 // groups with Windows Authz. This uses the real descriptor from each held
 // object and requires no account provisioning or privileges on the runner.
-func windowsUnrelatedAccessCheck(t *testing.T) func(*testing.T, syscall.Handle, bool) {
+func windowsAccessChecks(t *testing.T, trusted []string) func(*testing.T, syscall.Handle, bool) {
 	t.Helper()
 	systemDirectory := kernel32.NewProc("GetSystemDirectoryW")
 	var dir [260]uint16
@@ -322,21 +387,30 @@ func windowsUnrelatedAccessCheck(t *testing.T) func(*testing.T, syscall.Handle, 
 	}
 	t.Cleanup(func() { authz.NewProc("AuthzFreeResourceManager").Call(uintptr(manager)) })
 
-	sid := windowsTestSID(t, "S-1-5-21-987654321-123456789-987654321-1001")
-	var context syscall.Handle
-	const skipTokenGroups = 2
-	// The identifier is an eight-byte LUID passed by value.
-	if unsafe.Sizeof(uintptr(0)) == 4 {
-		ok, _, err = initContext.Call(skipTokenGroups, uintptr(unsafe.Pointer(sid)), uintptr(manager),
-			0, 0, 0, 0, uintptr(unsafe.Pointer(&context)))
-	} else {
-		ok, _, err = initContext.Call(skipTokenGroups, uintptr(unsafe.Pointer(sid)), uintptr(manager),
-			0, 0, 0, uintptr(unsafe.Pointer(&context)))
+	newContext := func(literal string) syscall.Handle {
+		sid := windowsTestSID(t, literal)
+		var context syscall.Handle
+		const skipTokenGroups = 2
+		// The identifier is an eight-byte LUID passed by value.
+		if unsafe.Sizeof(uintptr(0)) == 4 {
+			ok, _, err = initContext.Call(skipTokenGroups, uintptr(unsafe.Pointer(sid)), uintptr(manager),
+				0, 0, 0, 0, uintptr(unsafe.Pointer(&context)))
+		} else {
+			ok, _, err = initContext.Call(skipTokenGroups, uintptr(unsafe.Pointer(sid)), uintptr(manager),
+				0, 0, 0, uintptr(unsafe.Pointer(&context)))
+		}
+		if ok == 0 {
+			t.Fatalf("AuthzInitializeContextFromSid: %v", err)
+		}
+		t.Cleanup(func() { authz.NewProc("AuthzFreeContext").Call(uintptr(context)) })
+		return context
 	}
-	if ok == 0 {
-		t.Fatalf("AuthzInitializeContextFromSid: %v", err)
+
+	context := newContext("S-1-5-21-987654321-123456789-987654321-1001")
+	trustedContexts := make(map[string]syscall.Handle)
+	for _, sid := range trusted {
+		trustedContexts[sid] = newContext(sid)
 	}
-	t.Cleanup(func() { authz.NewProc("AuthzFreeContext").Call(uintptr(context)) })
 
 	const groupEnabled = 4
 	groups := []syscall.SIDAndAttributes{
@@ -352,20 +426,29 @@ func windowsUnrelatedAccessCheck(t *testing.T) func(*testing.T, syscall.Handle, 
 	}
 	t.Cleanup(func() { authz.NewProc("AuthzFreeContext").Call(uintptr(ordinaryContext)) })
 
-	return func(t *testing.T, descriptor syscall.Handle, public bool) {
+	check := func(t *testing.T, context syscall.Handle, label string, descriptor syscall.Handle, wantAccess bool) {
 		t.Helper()
-		for _, right := range []uint32{1, 2, 4, 0x40, 0x10000, 0x40000, 0x80000} {
+		for _, right := range []uint32{1, 2, 4, 0x10, 0x40, 0x80, 0x100, 0x10000, 0x40000, 0x80000} {
 			var granted, result uint32
 			request := authzAccessRequest{desiredAccess: right}
 			reply := authzAccessReply{resultListLength: 1, grantedAccessMask: &granted, resultError: &result}
-			ok, _, err := accessCheck.Call(0, uintptr(ordinaryContext), uintptr(unsafe.Pointer(&request)), 0,
+			ok, _, err := accessCheck.Call(0, uintptr(context), uintptr(unsafe.Pointer(&request)), 0,
 				uintptr(descriptor), 0, 0, uintptr(unsafe.Pointer(&reply)), 0)
 			if ok == 0 {
 				t.Fatalf("AuthzAccessCheck: %v", err)
 			}
-			if public && (result != 0 || granted&right == 0) ||
-				!public && (result != uint32(syscall.ERROR_ACCESS_DENIED) || granted&right != 0) {
-				t.Errorf("public=%v, requested %#x, granted %#x, status %v", public, right, granted, syscall.Errno(result))
+			if wantAccess && (result != 0 || granted&right == 0) ||
+				!wantAccess && (result != uint32(syscall.ERROR_ACCESS_DENIED) || granted&right != 0) {
+				t.Errorf("%s: want access=%v, requested %#x, granted %#x, status %v", label, wantAccess, right, granted, syscall.Errno(result))
+			}
+		}
+	}
+	return func(t *testing.T, descriptor syscall.Handle, public bool) {
+		t.Helper()
+		check(t, ordinaryContext, "unrelated local user", descriptor, public)
+		if !public {
+			for sid, context := range trustedContexts {
+				check(t, context, sid, descriptor, true)
 			}
 		}
 	}
