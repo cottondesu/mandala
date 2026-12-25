@@ -18,30 +18,91 @@ import (
 // systems this package is tested on: Linux and the BSDs/macOS through devfs.
 var descriptorDirectories = []string{"/proc/self/fd", "/dev/fd"}
 
+// The Go runtime opens the descriptor of its I/O poller (kqueue on macOS,
+// epoll on Linux) when it is first needed, not at process start; on macOS
+// that is the first pipe or child process. A descriptor that appeared between
+// a "before" and an "after" count would be reported as a leak, so the test
+// binary takes that first use here, before any test counts descriptors.
+func init() {
+	r, w, err := os.Pipe()
+	if err != nil {
+		panic("release-evidence tests: start the Go runtime's poller: " + err.Error())
+	}
+	r.Close()
+	w.Close()
+}
+
+// descriptorReading is one reading of the open descriptors of the test
+// process: how many were open, or err, the reason the platform did not
+// report them.
+type descriptorReading struct {
+	count int
+	err   error
+}
+
 // openDescriptorCount returns how many descriptors the test process has open,
-// and whether the platform reports it. Reading the directory opens a
-// descriptor of its own and a descriptor may still be closing, so readings
-// are repeated until two in a row agree.
+// and whether the platform reports it. When it does not, the reason is in the
+// test log.
 func openDescriptorCount(t *testing.T) (int, bool) {
 	t.Helper()
+	reading := readOpenDescriptors(t)
+	return reading.count, reading.err == nil
+}
+
+// readOpenDescriptors returns how many descriptors the test process has open.
+// Reading the directory opens a descriptor of its own and a descriptor may
+// still be closing, so readings are repeated until two in a row agree. Only
+// the names are read: os.ReadDir also lstats every entry, which macOS devfs
+// refuses for some open descriptors (go.dev/issue/80143).
+func readOpenDescriptors(t *testing.T) descriptorReading {
+	t.Helper()
+	var reasons []string
 	for _, dir := range descriptorDirectories {
-		entries, err := os.ReadDir(dir)
+		count, err := settledDescriptorCount(dir)
 		if err != nil {
+			reasons = append(reasons, err.Error())
 			continue
 		}
-		settled := -1
-		for try := 0; try < 20 && settled != len(entries); try++ {
-			settled = len(entries)
-			entries, err = os.ReadDir(dir)
-			if err != nil {
-				break
-			}
-		}
-		if err == nil {
-			return settled, true
+		return descriptorReading{count: count}
+	}
+	reading := descriptorReading{err: fmt.Errorf("none of the descriptor directories could be read: %s", strings.Join(reasons, "; "))}
+	t.Log(reading.err)
+	return reading
+}
+
+// settledDescriptorCount reads dir, which lists one entry per open
+// descriptor, until two readings in a row agree.
+func settledDescriptorCount(dir string) (int, error) {
+	count, err := listedDescriptors(dir)
+	if err != nil {
+		return 0, err
+	}
+	settled := -1
+	for try := 0; try < 20 && settled != count; try++ {
+		settled = count
+		count, err = listedDescriptors(dir)
+		if err != nil {
+			break
 		}
 	}
-	return 0, false
+	return settled, err
+}
+
+// listedDescriptors returns how many entries dir has, without looking at any
+// of them.
+func listedDescriptors(dir string) (int, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return 0, err
+	}
+	names, err := f.Readdirnames(-1)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return 0, err
+	}
+	return len(names), nil
 }
 
 // assertNoDescriptorLeak fails when the number of open descriptors changed
