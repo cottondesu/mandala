@@ -318,13 +318,17 @@ func writeState(dir *os.Root, s State, init *initHooks) error {
 	// synced. It stays nil until then: the identity of a new file is not final
 	// on every file system (macOS exFAT and FAT32 report a provisional inode
 	// number until the first write), so it is never used for a decision that
-	// comes before the sync. Before the sync only the still-open handle is
-	// consulted, and only to remove the temporary file that handle created.
+	// comes before the sync. Before the sync the identity of the created file
+	// comes only from the still-open handle, and it is used only by the
+	// cleanup: removeTemporaryState compares it with the entry at the
+	// temporary name and removes the name only when they still describe the
+	// same regular file.
 	var temporary os.FileInfo
 	committed := false
 	// The removal runs before f.Close() deliberately: until the file is
-	// synced, temporary is nil and the open handle is the only identity the
-	// temporary file has.
+	// synced, temporary is nil and the open handle is the only source of the
+	// temporary file's identity, and the cleanup needs that identity for its
+	// comparison with the entry at the temporary name.
 	defer func() {
 		if !committed {
 			removeTemporaryState(dir, f, name, temporary)
@@ -379,8 +383,12 @@ var beforeStatePublication func(dir *os.Root, name string) error
 
 // removeTemporaryState removes an unpublished temporary state file, and only
 // that file. Once the data is synced, temporary is its final identity. Before
-// that no final identity exists, so the still-open handle is asked instead;
-// the name alone never decides.
+// that no final identity exists, so the identity of the created file is taken
+// from the still-open handle instead (f.Stat); when that fails nothing is
+// removed. Either way the entry at the temporary name is then compared with
+// that identity (sameTemporaryState: dir.Lstat, a regular file, os.SameFile),
+// and the name is removed only when they still describe the same file; the
+// name alone never decides.
 func removeTemporaryState(dir *os.Root, f *os.File, name string, temporary os.FileInfo) {
 	if temporary == nil {
 		var err error
