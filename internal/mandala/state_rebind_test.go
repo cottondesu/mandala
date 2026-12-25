@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -29,23 +30,34 @@ var rebindFixed = time.Unix(1_700_000_000, 123_456_789)
 // and puts a symlink to another project's parent in its place, so the project
 // path used by the load and the save now resolves to the other project.
 func TestB1ProjectPathRebindSymlink(t *testing.T) {
-	testProjectPathRebind(t, true)
+	testProjectPathRebind(t, true, 0)
 }
 
 // TestB1ProjectPathRebindRealDirectory is the symlink-free variant: the moved
 // ancestor is replaced by a real directory holding a copy of the other
 // project's state.
 func TestB1ProjectPathRebindRealDirectory(t *testing.T) {
-	testProjectPathRebind(t, false)
+	testProjectPathRebind(t, false, 0)
 }
 
-func testProjectPathRebind(t *testing.T, viaSymlink bool) {
+func TestB1ProjectPathRebindSimulatedMoveRefusal(t *testing.T) {
+	t.Run("access denied", func(t *testing.T) {
+		testProjectPathRebind(t, false, windowsMoveAccessDenied)
+	})
+	t.Run("sharing violation", func(t *testing.T) {
+		testProjectPathRebind(t, false, windowsSharingViolation)
+	})
+}
+
+func testProjectPathRebind(t *testing.T, viaSymlink bool, simulatedErrno syscall.Errno) {
 	f := newRebindPair(t, "goal A", "alpha")
 	if viaSymlink {
 		requireSymlinks(t, f.base)
 	}
 	input := writeBatchFile(t, batchDocument(batchAdd("beta")))
-	requireSaveRefusesRebind(t, rebindContract+" (project path rebound between load and save)", f, projectPathRebind(viaSymlink), func(root string) (int, string, string) {
+	variant := projectPathRebind(viaSymlink)
+	variant.simulatedErrno = simulatedErrno
+	requireSaveRefusesRebind(t, rebindContract+" (project path rebound between load and save)", f, variant, func(root string) (int, string, string) {
 		return runBatchCommand(root, "", "--file", input)
 	})
 }
@@ -130,7 +142,8 @@ func newRebindPair(t *testing.T, goal string, cells ...string) rebindPair {
 // rebindVariant is one way of pointing the published project path at another
 // project's state between the load and the save.
 type rebindVariant struct {
-	name string
+	name           string
+	simulatedErrno syscall.Errno
 	// swap performs the rebind.
 	swap func(*stateFixtureSwap, rebindPair) error
 	// staged and foreign locate the other project's state file before and
@@ -215,7 +228,10 @@ func requireSaveRefusesRebind(t *testing.T, contract string, f rebindPair, v reb
 	staged := snapshotStateFile(t, v.staged(f))
 	decoy := snapshotStateFile(t, f.decoyState)
 
-	attempt := interposeRebind(t, func(s *stateFixtureSwap) error { return v.swap(s, f) })
+	attempt := interposeRebind(t, func(s *stateFixtureSwap) error {
+		s.simulatedErrno = v.simulatedErrno
+		return v.swap(s, f)
+	})
 	code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) { return command(f.p1) })
 	if !attempt.requirePerformed(t, contract, func() {
 		if code != wantCode || out != wantOut || diagnostics != wantDiagnostics {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -769,6 +770,22 @@ func TestCollectHandlesClosedOnEarlyReturn(t *testing.T) {
 // it and the binding is latched. The run goes on writing only into the pinned
 // directory.
 func TestCollectBindingLostAncestorSwap(t *testing.T) {
+	testCollectBindingLostAncestorSwap(t, 0)
+}
+
+func TestCollectBindingLostAncestorSwapSimulatedMoveRefusal(t *testing.T) {
+	t.Run("access denied", func(t *testing.T) {
+		testCollectBindingLostAncestorSwap(t, 5)
+	})
+	t.Run("sharing violation", func(t *testing.T) {
+		testCollectBindingLostAncestorSwap(t, 32)
+	})
+}
+
+func testCollectBindingLostAncestorSwap(t *testing.T, simulatedErrno syscall.Errno) {
+	move := func(from, to string) error {
+		return reproMoveFixtureDir(from, to, simulatedErrno)
+	}
 	cases := []struct {
 		name string
 		// set returns the swap, the foreign evidence directory before the swap
@@ -782,7 +799,7 @@ func TestCollectBindingLostAncestorSwap(t *testing.T) {
 			reproSentinelFile(t, decoy)
 			moved := filepath.Join(base, "parent-moved")
 			return func() error {
-					if err := reproMoveDir(t, parent, moved); err != nil {
+					if err := move(parent, moved); err != nil {
 						return err
 					}
 					return reproReplaceDir(t, decoyParent, parent)
@@ -792,7 +809,7 @@ func TestCollectBindingLostAncestorSwap(t *testing.T) {
 		}},
 		{"removed", func(t *testing.T, base, parent string) (func() error, func() string, func() string, func() string) {
 			moved := filepath.Join(base, "parent-moved")
-			return func() error { return reproMoveDir(t, parent, moved) },
+			return func() error { return move(parent, moved) },
 				nil, nil,
 				func() string { return filepath.Join(moved, "evidence") }
 		}},
@@ -809,7 +826,11 @@ func TestCollectBindingLostAncestorSwap(t *testing.T) {
 			r, swapped, swapErr := reproSwapRunner(swap)
 			c := reproCollector(out, root, r)
 			err := reproCollect(t, c)
-			if refusal := reproCheckSwap(t, *swapped, *swapErr, len(r.calls)); refusal != nil {
+			refusal := reproCheckSwap(t, *swapped, *swapErr, len(r.calls))
+			if simulatedErrno != 0 && (refusal == nil || refusal.errno != simulatedErrno) {
+				t.Fatalf("expected simulated move refusal errno %d, got %v", simulatedErrno, *swapErr)
+			}
+			if refusal != nil {
 				if err != nil {
 					t.Fatalf("Collect error = %v, want nil after a refused move", err)
 				}

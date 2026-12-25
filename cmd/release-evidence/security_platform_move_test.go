@@ -54,12 +54,23 @@ func (r *reproMoveRefusal) checkUnmoved() error {
 // run on the collection goroutine, so they return fixture errors.
 func reproMoveDir(t *testing.T, from, to string) error {
 	t.Helper()
+	return reproMoveFixtureDir(from, to, 0)
+}
+
+func reproMoveFixtureDir(from, to string, simulatedErrno syscall.Errno) error {
 	identity, err := reproDirectoryIdentity(from)
 	if err != nil {
 		return fmt.Errorf("identify move source %s: %w", from, err)
 	}
-	err = os.Rename(from, to)
-	errno, name := nativeReproMoveErrno(err)
+	var errno syscall.Errno
+	var name string
+	if simulatedErrno != 0 {
+		err = &os.LinkError{Op: "rename", Old: from, New: to, Err: simulatedErrno}
+		errno, name = simulatedErrno, reproMoveErrnoName(simulatedErrno)
+	} else {
+		err = os.Rename(from, to)
+		errno, name = nativeReproMoveErrno(err)
+	}
 	if name == "" {
 		return err
 	}
@@ -68,6 +79,17 @@ func reproMoveDir(t *testing.T, from, to string) error {
 		return fmt.Errorf("%w; cannot verify that the move was refused: %v", err, proofErr)
 	}
 	return refusal
+}
+
+func reproMoveErrnoName(errno syscall.Errno) string {
+	switch errno {
+	case 5:
+		return "ERROR_ACCESS_DENIED"
+	case 32:
+		return "ERROR_SHARING_VIOLATION"
+	default:
+		return ""
+	}
 }
 
 func reproReplaceDir(t *testing.T, from, to string) error {

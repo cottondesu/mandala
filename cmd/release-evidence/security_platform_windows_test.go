@@ -20,9 +20,9 @@ func isSharingViolation(err error) bool {
 func nativeReproMoveErrno(err error) (syscall.Errno, string) {
 	switch {
 	case errors.Is(err, syscall.ERROR_ACCESS_DENIED):
-		return syscall.ERROR_ACCESS_DENIED, "ERROR_ACCESS_DENIED"
+		return syscall.ERROR_ACCESS_DENIED, reproMoveErrnoName(syscall.ERROR_ACCESS_DENIED)
 	case isSharingViolation(err):
-		return errorSharingViolation, "ERROR_SHARING_VIOLATION"
+		return errorSharingViolation, reproMoveErrnoName(errorSharingViolation)
 	default:
 		return 0, ""
 	}

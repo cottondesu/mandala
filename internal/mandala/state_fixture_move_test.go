@@ -46,17 +46,21 @@ func (r *stateMoveRefusal) checkUnmoved() error {
 	return nil
 }
 
-func moveStateFixtureDir(from, to string) (*stateMoveRefusal, error) {
+func moveStateFixtureDir(from, to string, simulatedErrno syscall.Errno) (*stateMoveRefusal, error) {
 	identity, err := readDirectoryIdentity(from)
 	if err != nil {
 		return nil, fmt.Errorf("identify move source %s: %w", from, err)
 	}
-	err = os.Rename(from, to)
+	if simulatedErrno != 0 {
+		err = &os.LinkError{Op: "rename", Old: from, New: to, Err: simulatedErrno}
+	} else {
+		err = os.Rename(from, to)
+	}
 	if err == nil {
 		return nil, nil
 	}
 	var errno syscall.Errno
-	if runtime.GOOS != "windows" || !errors.As(err, &errno) {
+	if (runtime.GOOS != "windows" && simulatedErrno == 0) || !errors.As(err, &errno) {
 		return nil, err
 	}
 	name := stateMoveRefusalName(errno)
@@ -71,17 +75,18 @@ func moveStateFixtureDir(from, to string) (*stateMoveRefusal, error) {
 }
 
 type stateFixtureSwap struct {
-	refusal *stateMoveRefusal
+	refusal        *stateMoveRefusal
+	simulatedErrno syscall.Errno
 }
 
 func (s *stateFixtureSwap) move(from, to string) (bool, error) {
-	refusal, err := moveStateFixtureDir(from, to)
+	refusal, err := moveStateFixtureDir(from, to, s.simulatedErrno)
 	s.refusal = refusal
 	return refusal == nil && err == nil, err
 }
 
 func (s *stateFixtureSwap) replace(from, to string) error {
-	refusal, err := moveStateFixtureDir(from, to)
+	refusal, err := moveStateFixtureDir(from, to, 0)
 	if refusal != nil {
 		return fmt.Errorf("install replacement after moving original: %w", refusal.err)
 	}
@@ -94,6 +99,9 @@ func (s *stateFixtureSwap) requireSwapSucceeded(t *testing.T, contract string, e
 		t.Fatalf("%s: rebind fixture failed: %v", contract, err)
 	}
 	if s.refusal == nil {
+		if s.simulatedErrno != 0 {
+			t.Fatalf("%s: simulated move refusal did not occur", contract)
+		}
 		t.Logf("MANDALA_MOVE_PATH=moved test=%s", t.Name())
 		return
 	}
