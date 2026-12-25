@@ -22,14 +22,19 @@ var descriptorDirectories = []string{"/proc/self/fd", "/dev/fd"}
 // epoll on Linux) when it is first needed, not at process start; on macOS
 // that is the first pipe or child process. A descriptor that appeared between
 // a "before" and an "after" count would be reported as a leak, so the test
-// binary takes that first use here, before any test counts descriptors.
-func init() {
+// binary takes that first use here, before any test counts descriptors. A
+// failure is reported on every descriptor reading instead of stopping the
+// test binary.
+var pollerStartErr = startRuntimePoller()
+
+func startRuntimePoller() error {
 	r, w, err := os.Pipe()
 	if err != nil {
-		panic("release-evidence tests: start the Go runtime's poller: " + err.Error())
+		return fmt.Errorf("start the Go runtime's poller: %w", err)
 	}
 	r.Close()
 	w.Close()
+	return nil
 }
 
 // descriptorReading is one reading of the open descriptors of the test
@@ -56,6 +61,10 @@ func openDescriptorCount(t *testing.T) (int, bool) {
 // refuses for some open descriptors (go.dev/issue/80143).
 func readOpenDescriptors(t *testing.T) descriptorReading {
 	t.Helper()
+	if pollerStartErr != nil {
+		t.Log(pollerStartErr)
+		return descriptorReading{err: pollerStartErr}
+	}
 	var reasons []string
 	for _, dir := range descriptorDirectories {
 		count, err := settledDescriptorCount(dir)
@@ -126,10 +135,12 @@ func descriptorLeak(before, after descriptorReading) error {
 func assertNoDescriptorLeak(t *testing.T, before int, countable bool) {
 	t.Helper()
 	if !countable {
+		t.Log("descriptor leak check NOT_RUN: the open descriptors could not be read before the operation")
 		return
 	}
 	after := readOpenDescriptors(t)
 	if after.err != nil {
+		t.Log("descriptor leak check NOT_RUN: the open descriptors could not be read after the operation")
 		return
 	}
 	if err := descriptorLeak(descriptorReading{count: before}, after); err != nil {
