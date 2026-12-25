@@ -47,13 +47,11 @@ func TestInitRenameFailureClassification(t *testing.T) {
 }
 
 // TestInitFallsBackToLinkForUnsupportedNativeRename drives init with a native
-// rename result injected exactly as the Linux binding reports it. The four
-// unsupported results advance to the hard link, which still publishes without
-// replacing. A collision keeps the existing refusal, and any other result ends
-// the attempt without trying the link.
+// rename failure. Four Linux errno values exercise the classifier and advance
+// to the hard link, which still publishes without replacing. Platform errno
+// constants exercise the collision and I/O refusals without trying the link.
 func TestInitFallsBackToLinkForUnsupportedNativeRename(t *testing.T) {
 	selectInitPublicationOrder(t, true)
-	const linuxEEXIST, linuxEIO = 17, 5
 	for _, row := range []struct {
 		name     string
 		failure  error
@@ -63,8 +61,8 @@ func TestInitFallsBackToLinkForUnsupportedNativeRename(t *testing.T) {
 		{"EINVAL", initRenameFailure(linuxEINVAL), true},
 		{"ENOSYS", initRenameFailure(linuxENOSYS), true},
 		{"EOPNOTSUPP", initRenameFailure(linuxEOPNOTSUPP), true},
-		{"EEXIST", initRenameFailure(linuxEEXIST), false},
-		{"EIO", initRenameFailure(linuxEIO), false},
+		{"EEXIST", fmt.Errorf("renameat2: %w", syscall.EEXIST), false},
+		{"EIO", fmt.Errorf("renameat2: %w", syscall.EIO), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			root := t.TempDir()
