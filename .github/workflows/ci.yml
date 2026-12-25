@@ -140,6 +140,29 @@ jobs:
                       passed.add(key)
           if passed != required:
               raise SystemExit('Missing native Windows regressions: ' + repr(required - passed))
+          # Additive check: every required test must have a run event, and
+          # every test it started - itself and its subtests at any depth -
+          # must have a terminal event (pass, fail or skip).
+          started = set()
+          ran = set()
+          with open(os.path.join(os.environ['RUNNER_TEMP'], 'mandala-tests.jsonl'), encoding='utf-8') as stream:
+              for line in stream:
+                  event = json.loads(line)
+                  name = event.get('Test', '')
+                  key = (event.get('Package'), name.split('/')[0])
+                  if key not in required:
+                      continue
+                  action = event.get('Action')
+                  if action == 'run':
+                      started.add((key[0], name))
+                      if '/' not in name:
+                          ran.add(key)
+                  elif action in ('pass', 'fail', 'skip'):
+                      started.discard((key[0], name))
+          if ran != required:
+              raise SystemExit('Required Windows regressions without a run event: ' + repr(sorted(required - ran)))
+          if started:
+              raise SystemExit('Required Windows regressions with a test that has no terminal event: ' + repr(sorted(started)))
           print('All required native Windows regressions executed and passed without skips')
           PY
       - name: Vet
