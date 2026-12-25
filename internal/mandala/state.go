@@ -317,9 +317,14 @@ func writeState(dir *os.Root, s State, init *initHooks) error {
 	// temporary is the identity of the written file, taken once its data is
 	// synced. It stays nil until then: the identity of a new file is not final
 	// on every file system (macOS exFAT and FAT32 report a provisional inode
-	// number until the first write), so nothing may compare against it earlier.
+	// number until the first write), so it is never used for a decision that
+	// comes before the sync. Before the sync only the still-open handle is
+	// consulted, and only to remove the temporary file that handle created.
 	var temporary os.FileInfo
 	committed := false
+	// The removal runs before f.Close() deliberately: until the file is
+	// synced, temporary is nil and the open handle is the only identity the
+	// temporary file has.
 	defer func() {
 		if !committed {
 			removeTemporaryState(dir, f, name, temporary)
