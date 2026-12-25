@@ -63,3 +63,49 @@ func TestInitAppendsExcludeRuleWhenAncestorIsSearchOnly(t *testing.T) {
 	initLegitimateProject(t, project)
 	requireExcludeRuleAppended(t, project, exclude)
 }
+
+// TestInitRefusesBelowExistingProjectBoundary pins the refusal of a project
+// below an existing .mandala boundary, one level down and further: the error
+// code, the message and the exit code are part of that refusal, and init
+// creates nothing below the boundary.
+func TestInitRefusesBelowExistingProjectBoundary(t *testing.T) {
+	const want = "cannot initialize below an existing .mandala boundary"
+	for _, name := range []string{"child", "grandchild"} {
+		t.Run(name, func(t *testing.T) {
+			parent := filepath.Join(t.TempDir(), "parent")
+			if err := os.Mkdir(parent, 0700); err != nil {
+				t.Fatalf("create parent: %v", err)
+			}
+			if err := Init(parent, newTestState(t)); err != nil {
+				t.Fatalf("init parent: %v", err)
+			}
+			project := filepath.Join(parent, "sub")
+			if name == "grandchild" {
+				project = filepath.Join(project, "deeper")
+			}
+			if err := os.MkdirAll(project, 0700); err != nil {
+				t.Fatalf("create project below the boundary: %v", err)
+			}
+
+			err := Init(project, newTestState(t))
+			var refusal *Problem
+			if !errors.As(err, &refusal) || refusal.Code != "E_STATE_INVALID" {
+				t.Fatalf("Init below a boundary must refuse with E_STATE_INVALID, got %v", err)
+			}
+			if refusal.Message != want {
+				t.Fatalf("boundary message changed:\n got %q\nwant %q", refusal.Message, want)
+			}
+
+			code, stdout, diagnostics := runTestCommand(project, "init", "goal")
+			if code != 2 || stdout != "" || diagnostics != "mandala: E_STATE_INVALID: "+want+"\n" {
+				t.Fatalf("init below a boundary: exit=%d stdout=%q stderr=%q, want exit 2, empty stdout and the one diagnostic",
+					code, stdout, diagnostics)
+			}
+			entries, err := os.ReadDir(project)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("init below a boundary left entries in the project: %v %v", entries, err)
+			}
+			requireStateExists(t, parent)
+		})
+	}
+}
