@@ -393,6 +393,121 @@ jobs:
         run: go vet ./...
       - name: Build
         run: go build ./...
+      - name: Verify the no-cgo evidence collector refuses on macOS
+        if: matrix.os == 'macos-15'
+        run: |
+          set -euo pipefail
+          # Scope: the macOS runners of the test job, once per matrix Go version
+          # (1.26.x and 1.27.x). The evidence collector verifies macOS extended
+          # ACLs through cgo. A build without cgo cannot verify them, so it has to
+          # refuse with exit 1 before it creates anything, instead of writing
+          # evidence that was not checked. The refusal text belongs to
+          # cmd/release-evidence; this step matches one stable fragment of it and
+          # the exit code, never a Git or Go failure.
+          fragment='cannot verify macOS extended ACLs'
+          check="$RUNNER_TEMP/release-evidence-nocgo-check"
+          work="$check/work"
+          outside="$check/not-a-repository"
+          evidence="$check/evidence"
+          mkdir -p "$work" "$outside"
+          printf 'keep\n' > "$work/keep.txt"
+          work_before="$(ls -A "$work")"
+          keep_before="$(shasum -a 256 "$work/keep.txt")"
+          tree_before="$(git status --porcelain)"
+          candidate="$(git rev-parse HEAD)"
+          case "$candidate" in
+            *[!0-9a-f]*|'') echo "HEAD is not a hexadecimal commit id: $candidate" >&2; exit 1 ;;
+          esac
+          if [ "${#candidate}" -ne 40 ] && [ "${#candidate}" -ne 64 ]; then
+            echo "HEAD is not a full commit id: $candidate" >&2
+            exit 1
+          fi
+          failures=()
+          absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+          built_with() { go version -m "$1" | grep -E "(^|[[:space:]])build[[:space:]]+$2$" > /dev/null; }
+
+          # 1. A build without cgo refuses with exit 1 and creates nothing. The
+          #    arguments are valid, so an argument, Git or Go error cannot be
+          #    what stops it. The capture files exist before the listing is
+          #    taken, so the listing comparison sees the collector's effect only.
+          CGO_ENABLED=0 go build -o "$check/release-evidence-nocgo" ./cmd/release-evidence
+          built_with "$check/release-evidence-nocgo" 'CGO_ENABLED=0' \
+            || { echo "the collector was not built with CGO_ENABLED=0" >&2; exit 1; }
+          : > "$check/nocgo.stdout"
+          : > "$check/nocgo.stderr"
+          check_before="$(ls -A "$check" | sort)"
+          code=0
+          "$check/release-evidence-nocgo" -output "$evidence" -candidate "$candidate" \
+            > "$check/nocgo.stdout" 2> "$check/nocgo.stderr" || code=$?
+          refusal="$(cat "$check/nocgo.stderr")"
+          [ "$code" -eq 1 ] || failures+=("the no-cgo build exited $code, want 1")
+          [ ! -s "$check/nocgo.stdout" ] || failures+=("the no-cgo build wrote to stdout")
+          [ "$(printf '%s\n' "$refusal" | wc -l | tr -d ' ')" -eq 1 ] \
+            || failures+=("the refusal is not exactly one line: $refusal")
+          case "$refusal" in
+            'release-evidence: '*) ;;
+            *) failures+=("the refusal does not start with 'release-evidence: ': $refusal") ;;
+          esac
+          case "$refusal" in
+            *"$fragment"*) ;;
+            *) failures+=("the refusal does not say that macOS extended ACLs cannot be verified: $refusal") ;;
+          esac
+          absent "$evidence" || failures+=("the no-cgo build created the output directory")
+          [ "$(ls -A "$work")" = "$work_before" ] || failures+=("the no-cgo build changed the work directory")
+          [ "$(shasum -a 256 "$work/keep.txt")" = "$keep_before" ] || failures+=("the no-cgo build changed the sentinel file")
+          [ "$(ls -A "$check" | sort)" = "$check_before" ] || failures+=("the no-cgo build created an unexpected entry")
+          [ "$(git status --porcelain)" = "$tree_before" ] || failures+=("the no-cgo build changed the checkout")
+
+          # 2. Negative control: invalid arguments stop the same binary earlier
+          #    with the usage error 2, without the refusal. The step does not
+          #    accept that outcome as the refusal.
+          code=0
+          "$check/release-evidence-nocgo" -output "$evidence" \
+            > "$check/invalid.stdout" 2> "$check/invalid.stderr" || code=$?
+          case "$(cat "$check/invalid.stderr")" in
+            *"$fragment"*) failures+=("the usage error carries the refusal") ;;
+          esac
+          [ "$code" -eq 2 ] || failures+=("without -candidate the no-cgo build exited $code, want 2")
+          absent "$evidence" || failures+=("the no-cgo build created the output directory after a usage error")
+
+          # 3. The cgo-enabled build is the one that can verify ACLs. It is not
+          #    stopped by the availability check, so from a directory outside
+          #    every Git repository it proceeds to its normal Git step and stops
+          #    there: exit 1 for the missing repository, not for ACLs.
+          if git -C "$outside" rev-parse --show-toplevel > /dev/null 2>&1; then
+            echo "$outside is inside a Git repository" >&2
+            exit 1
+          fi
+          CGO_ENABLED=1 go build -o "$check/release-evidence-cgo" ./cmd/release-evidence
+          built_with "$check/release-evidence-cgo" 'CGO_ENABLED=1' \
+            || { echo "the collector was not built with CGO_ENABLED=1" >&2; exit 1; }
+          : > "$check/cgo.stdout"
+          : > "$check/cgo.stderr"
+          check_before="$(ls -A "$check" | sort)"
+          code=0
+          (cd "$outside" && "$check/release-evidence-cgo" -output "$check/evidence-cgo" -candidate "$candidate" \
+            > "$check/cgo.stdout" 2> "$check/cgo.stderr") || code=$?
+          report="$(cat "$check/cgo.stderr")"
+          [ "$code" -eq 1 ] || failures+=("the cgo build exited $code outside a repository, want 1")
+          case "$report" in
+            *'git rev-parse'*) ;;
+            *) failures+=("the cgo build did not reach its Git step outside a repository: $report") ;;
+          esac
+          case "$report" in
+            *"$fragment"*) failures+=("the cgo build refused for lack of an ACL verifier: $report") ;;
+          esac
+          absent "$check/evidence-cgo" || failures+=("the cgo build created the output directory outside a repository")
+          [ "$(ls -A "$check" | sort)" = "$check_before" ] || failures+=("the cgo build created an unexpected entry")
+          [ "$(ls -A "$work")" = "$work_before" ] || failures+=("the cgo build changed the work directory")
+          [ "$(shasum -a 256 "$work/keep.txt")" = "$keep_before" ] || failures+=("the cgo build changed the sentinel file")
+          [ "$(git status --porcelain)" = "$tree_before" ] || failures+=("the cgo build changed the checkout")
+
+          if [ "${#failures[@]}" -ne 0 ]; then
+            printf 'no-cgo collector check: %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
+          echo "The no-cgo build refused with exit 1: $refusal"
+          echo "The cgo build is available and reached its Git step outside a repository"
 
   race:
     name: Race - ubuntu-24.04 - Go ${{ matrix.go }}
