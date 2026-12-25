@@ -176,10 +176,10 @@ const (
 // gitExcludeLayoutVariant selects the outcome of an unverified Git layout.
 // The owner directed the omission variant for v0.5.2, so it is the default:
 // init leaves Git metadata untouched, succeeds and reports one notice.
-// PENDING OWNER CONFIRMATION: the stream of that notice. It goes to stderr
-// as the single exception to "stderr contains errors"; the decision function
-// is the only place that produces it. The refusal stays selectable here.
-// decideUnverifiedGitLayout is its only reader.
+// The owner confirmed the stream of that notice for v0.5.2 (R4, Decision 5):
+// it goes to stderr as the single exception to "stderr contains errors";
+// the decision function is the only place that produces it. The refusal
+// stays selectable here. decideUnverifiedGitLayout is its only reader.
 var gitExcludeLayoutVariant = gitExcludeLayoutOmit
 
 // decideUnverifiedGitLayout is the single place that decides what init does
@@ -205,19 +205,31 @@ func decideUnverifiedGitLayout(commonDirectory string) (gitExcludeNotice, error)
 
 // initCommand runs init for the command layer. The Git phase notice, when
 // there is one, goes to stderr after the state has been published; stdout
-// stays empty and the exit code stays 0. PENDING OWNER CONFIRMATION: stderr
-// is the proposed stream for this single notice on a successful command.
+// stays empty and the exit code stays 0. The owner confirmed stderr as the
+// stream of this single notice on a successful command (v0.5.2 R4,
+// Decision 5), and the notice is best-effort: see writeInitNotice.
 func initCommand(root string, state State, stderr io.Writer) (string, int, error) {
 	var notice gitExcludeNotice
 	if err := initProjectNoticing(root, state, initHooks{}, &notice); err != nil {
 		return "", 0, err
 	}
-	if notice.message != "" {
-		if _, err := fmt.Fprintf(stderr, "%s\n", notice.message); err != nil {
-			return "", 0, fmt.Errorf("write stderr: %w", err)
-		}
-	}
+	writeInitNotice(stderr, notice)
 	return "", 0, nil
+}
+
+// writeInitNotice prints the notice of a successful init exactly once. It
+// is best-effort (owner Decision 5, finding N-03): the state is already
+// published when the notice is written, so a failed or short write to
+// stderr does not turn the command into an I/O error and the exit code
+// stays 0. Nothing records that the notice was shown, so a later init in
+// the same project prints it again (N-04). Substantive I/O failures of init
+// itself are returned before this point and keep their diagnostics; the
+// result output of other commands is not affected.
+func writeInitNotice(stderr io.Writer, notice gitExcludeNotice) {
+	if notice.message == "" {
+		return
+	}
+	_, _ = fmt.Fprintf(stderr, "%s\n", notice.message)
 }
 
 func handleUnavailableGit(proj *os.Root, root string, lookupErr error) error {
