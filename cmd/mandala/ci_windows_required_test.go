@@ -665,6 +665,45 @@ func parseCIListOutput(stdout string) []string {
 	return strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 }
 
+// ciFirstListDifference names the first entry where a parsed --list output
+// differs from the required names, so a failed comparison reports the
+// offending line and not only two counts.
+func ciFirstListDifference(got, want []string) string {
+	for index := 0; index < len(got) && index < len(want); index++ {
+		if got[index] != want[index] {
+			return fmt.Sprintf("first difference: got[%d] %q want[%d] %q", index, got[index], index, want[index])
+		}
+	}
+	if len(got) < len(want) {
+		return fmt.Sprintf("missing: %q", want[len(got)])
+	}
+	return fmt.Sprintf("unexpected: %q", got[len(want)])
+}
+
+func TestCIWindowsRequiredListDifference(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		got    []string
+		want   []string
+		expect string
+	}{
+		{"stray_CR", []string{"pkg TestA\r", "pkg TestB"}, []string{"pkg TestA", "pkg TestB"},
+			`first difference: got[0] "pkg TestA\r" want[0] "pkg TestA"`},
+		{"later_entry", []string{"pkg TestA", "pkg TestC"}, []string{"pkg TestA", "pkg TestB"},
+			`first difference: got[1] "pkg TestC" want[1] "pkg TestB"`},
+		{"missing", []string{"pkg TestA"}, []string{"pkg TestA", "pkg TestB"}, `missing: "pkg TestB"`},
+		{"unexpected", []string{"pkg TestA", "pkg TestB", "pkg TestC"}, []string{"pkg TestA", "pkg TestB"},
+			`unexpected: "pkg TestC"`},
+		{"empty", nil, []string{"pkg TestA"}, `missing: "pkg TestA"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := ciFirstListDifference(row.got, row.want); got != row.expect {
+				t.Fatalf("difference %q, want %q", got, row.expect)
+			}
+		})
+	}
+}
+
 func TestCIWindowsRequiredListOutput(t *testing.T) {
 	const first, second = "pkg TestA", "pkg TestB"
 	want := []string{first, second}
@@ -711,8 +750,8 @@ func TestCIWindowsRequiredVerifierFixtures(t *testing.T) {
 		t.Helper()
 		got := parseCIListOutput(result.stdout)
 		if result.code != 0 || result.stderr != "" || !slices.Equal(got, want) {
-			t.Fatalf("--list: exit=%d stderr=%q\n got %d names\nwant %d names",
-				result.code, result.stderr, len(got), len(want))
+			t.Fatalf("--list: exit=%d stderr=%q\n got %d names\nwant %d names\n%s",
+				result.code, result.stderr, len(got), len(want), ciFirstListDifference(got, want))
 		}
 	}
 	t.Run("list", func(t *testing.T) {
