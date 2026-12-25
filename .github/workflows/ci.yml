@@ -118,6 +118,7 @@ jobs:
               ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutNoticesByDefault'),
               ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutRefusesUnderRefusalVariant'),
               ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutNoticesUnderOmissionVariant'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutNoticesThroughCommandByDefault'),
               ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata'),
               ('github.com/cottondesu/mandala/internal/mandala', 'TestInitManualExcludeRuleWorkaround'),
               ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords'),
