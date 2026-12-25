@@ -17,8 +17,11 @@ func validRequestRefusal() string {
 }
 
 // aclVerifierDiagnostic is the complete output of the command for a valid
-// collection request in this build.
-const aclVerifierDiagnostic = "release-evidence: cannot verify macOS extended ACLs in this build; rebuild release-evidence with CGO_ENABLED=1 and the macOS SDK; no evidence was written\n"
+// collection request in this build: one line. It states the limitation and
+// that nothing was written. It names no rebuild: no build has a macOS ACL
+// verifier in this revision, so a rebuild with cgo would not supply the
+// missing check.
+const aclVerifierDiagnostic = "release-evidence: cannot verify macOS extended ACLs in this build; this build refuses before creating any output, so no evidence was written; no macOS ACL verifier exists in any build until an owner-approved cgo/SDK bridge exists\n"
 
 // fakeGitEnv returns the environment of this process with a PATH that holds
 // nothing but a git script. The script leaves a file at marker when it runs,
