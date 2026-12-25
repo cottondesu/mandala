@@ -105,6 +105,22 @@ func listedDescriptors(dir string) (int, error) {
 	return len(names), nil
 }
 
+// descriptorLeak compares two readings of the open descriptors of the test
+// process. It returns nil when both readings were taken and the counts agree,
+// a report naming the reading that could not be taken when the platform does
+// not report the descriptors, and a leak report when the counts differ.
+func descriptorLeak(before, after descriptorReading) error {
+	switch {
+	case before.err != nil:
+		return fmt.Errorf("descriptor leak check NOT_RUN: %w", before.err)
+	case after.err != nil:
+		return fmt.Errorf("descriptor leak check NOT_RUN: %w", after.err)
+	case before.count != after.count:
+		return fmt.Errorf("%d descriptors were open before and %d are open now: a handle was not closed", before.count, after.count)
+	}
+	return nil
+}
+
 // assertNoDescriptorLeak fails when the number of open descriptors changed
 // between before and now. It is a no-op where the platform does not report it.
 func assertNoDescriptorLeak(t *testing.T, before int, countable bool) {
@@ -112,12 +128,22 @@ func assertNoDescriptorLeak(t *testing.T, before int, countable bool) {
 	if !countable {
 		return
 	}
-	after, ok := openDescriptorCount(t)
-	if !ok {
+	after := readOpenDescriptors(t)
+	if after.err != nil {
 		return
 	}
-	if after != before {
-		t.Fatalf("%d descriptors were open before and %d are open now: a handle was not closed", before, after)
+	if err := descriptorLeak(descriptorReading{count: before}, after); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireNoDescriptorLeak fails when the number of open descriptors changed
+// between before and now, and when the platform does not report them: a leak
+// check that could not run never passes.
+func requireNoDescriptorLeak(t *testing.T, before descriptorReading) {
+	t.Helper()
+	if err := descriptorLeak(before, readOpenDescriptors(t)); err != nil {
+		t.Fatal(err)
 	}
 }
 
