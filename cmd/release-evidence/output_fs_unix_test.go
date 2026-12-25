@@ -24,6 +24,7 @@ func reproFilesystemReport(t *testing.T, report func(*os.File) (string, error)) 
 // parent, a report that refuses its file system stops the run with the
 // diagnostic, exit status 1 upstream, and nothing created.
 func TestOutputDirRefusesUnsupportedFilesystem(t *testing.T) {
+	requireACLVerifier(t)
 	base := reproResolvedTempDir(t)
 	repo := reproDir(t, base, "source-root")
 	parent := reproDir(t, base, "parent")

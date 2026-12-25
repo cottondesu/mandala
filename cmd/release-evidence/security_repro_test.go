@@ -166,6 +166,7 @@ func reproSymlink(t *testing.T, target, link string) {
 // are closed when the test ends.
 func reproOutputDir(t *testing.T) (root, parent string, out *outputDir) {
 	t.Helper()
+	requireACLVerifier(t)
 	base := reproResolvedTempDir(t)
 	root = reproDir(t, base, "source-root")
 	parent = reproDir(t, base, "parent")
@@ -544,6 +545,7 @@ func TestSecurityReproPlantedSymlink(t *testing.T) {
 // TestSecurityReproPreexistingOutputEntry is a contract guard: an entry that
 // already exists at the -output path is never written into, whatever its type.
 func TestSecurityReproPreexistingOutputEntry(t *testing.T) {
+	requireACLVerifier(t)
 	cases := []struct {
 		name  string
 		plant func(t *testing.T, base, outPath string)
@@ -709,6 +711,7 @@ func TestSecurityReproCLIHelper(t *testing.T) {
 		main()
 		return
 	}
+	requireACLVerifier(t)
 
 	t.Run("pre-existing output entry is never written into", func(t *testing.T) {
 		g := reproNewGit(t)

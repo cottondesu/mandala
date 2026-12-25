@@ -68,6 +68,7 @@ func chmodDir(t *testing.T, path string, mode fs.FileMode) {
 }
 
 func TestOutputDirRejectsUntrustedParent(t *testing.T) {
+	requireACLVerifier(t)
 	base := reproResolvedTempDir(t)
 	repo := reproDir(t, base, "source-root")
 	cases := []struct {
@@ -125,6 +126,7 @@ func TestOutputDirUntrustedParentCLI(t *testing.T) {
 		main()
 		return
 	}
+	requireACLVerifier(t)
 	g := reproNewGit(t)
 	base := reproResolvedTempDir(t)
 	repo := reproSyntheticRepo(t, g)
@@ -143,6 +145,7 @@ func TestOutputDirUntrustedParentCLI(t *testing.T) {
 }
 
 func TestOutputDirAcceptsStickySystemDirectory(t *testing.T) {
+	requireACLVerifier(t)
 	base := reproResolvedTempDir(t)
 	repo := reproDir(t, base, "source-root")
 	sticky := reproDir(t, base, "sticky-system-directory")
@@ -229,6 +232,7 @@ func TestOutputDirOwnerRule(t *testing.T) {
 	}
 
 	t.Run("a directory the run did not make private is refused", func(t *testing.T) {
+		requireACLVerifier(t)
 		base := reproResolvedTempDir(t)
 		repo := reproDir(t, base, "source-root")
 		parent := reproDir(t, base, "parent")

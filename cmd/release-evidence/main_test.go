@@ -63,6 +63,7 @@ func TestParseExpectedMinor(t *testing.T) {
 }
 
 func TestCreateOutputDirNeverOverwritesAndStaysOutsideSource(t *testing.T) {
+	requireACLVerifier(t)
 	root := t.TempDir()
 
 	// Inside the source root is rejected (exact root, nested, and parent-created paths).
@@ -93,6 +94,7 @@ func TestCreateOutputDirNeverOverwritesAndStaysOutsideSource(t *testing.T) {
 }
 
 func TestCreateOutputDirRejectsSymlinkAndMissingParent(t *testing.T) {
+	requireACLVerifier(t)
 	root := t.TempDir()
 	outside := t.TempDir()
 	alias := filepath.Join(outside, "alias")

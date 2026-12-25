@@ -83,6 +83,14 @@ func run(args []string) int {
 		expectedMinor = minor
 	}
 
+	// A build that cannot verify the macOS extended ACLs of the output path
+	// refuses here: the arguments are validated, and no subprocess has run
+	// and nothing has been created yet.
+	if errACLVerifierUnavailable != nil {
+		fmt.Fprintf(os.Stderr, "release-evidence: %v\n", errACLVerifierUnavailable)
+		return 1
+	}
+
 	// SIGINT/SIGTERM cancel the context: the running gate command is marked
 	// INTERRUPTED and the manifest is persisted. A hard kill leaves the
 	// last-persisted RUNNING status in place - never PASS either way.

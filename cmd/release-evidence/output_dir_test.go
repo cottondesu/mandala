@@ -281,6 +281,7 @@ func TestOutputDirRetainedCreationIdentity(t *testing.T) {
 }
 
 func TestOutputDirRejectsChildReplacedAfterMkdir(t *testing.T) {
+	requireACLVerifier(t)
 	errHook := errors.New("injected afterMkdir failure")
 	cases := []struct {
 		name string
@@ -381,6 +382,7 @@ func TestOutputDirRejectsChildReplacedAfterMkdir(t *testing.T) {
 }
 
 func TestOutputDirRejectsSourceInsideParent(t *testing.T) {
+	requireACLVerifier(t)
 	t.Run("source root cannot be opened", func(t *testing.T) {
 		base := reproResolvedTempDir(t)
 		repo := reproDir(t, base, "source-root")
@@ -431,6 +433,7 @@ func TestOutputDirRejectsSourceInsideParent(t *testing.T) {
 }
 
 func TestOutputDirSetupClosesHandlesOnFailure(t *testing.T) {
+	requireACLVerifier(t)
 	errHook := errors.New("injected hook failure")
 	type fixture struct {
 		base, repo, parent, out string

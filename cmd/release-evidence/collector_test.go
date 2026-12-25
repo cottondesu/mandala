@@ -52,6 +52,7 @@ func baseScript() map[string]ExecResult {
 
 func newCollector(t *testing.T, r *scriptedRunner) (*Collector, string) {
 	t.Helper()
+	requireACLVerifier(t)
 	repo := t.TempDir()
 	out, err := establishOutputDir(filepath.Join(t.TempDir(), "evidence"), repo, outputSetupHooks{})
 	if err != nil {

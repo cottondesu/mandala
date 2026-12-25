@@ -65,7 +65,13 @@ func createOutputDir(path, repoRoot string) (*outputDir, error) {
 // success the returned outputDir holds the parent and the new directory open;
 // on failure every handle is closed. Nothing is ever deleted by name, so a
 // refusal late in the sequence may leave an empty directory behind.
+//
+// A build that cannot verify the ACLs of the output path refuses here
+// without looking at any path.
 func establishOutputDir(path, repoRoot string, hooks outputSetupHooks) (*outputDir, error) {
+	if errACLVerifierUnavailable != nil {
+		return nil, errACLVerifierUnavailable
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err

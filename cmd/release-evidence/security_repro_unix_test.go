@@ -33,6 +33,7 @@ func TestSecurityReproEvidencePermissions(t *testing.T) {
 		reproPermissionsChild(t, os.Args[4])
 		return
 	}
+	requireACLVerifier(t)
 
 	base := reproResolvedTempDir(t)
 	exit, stdout, stderr := reproRunHelper(t, "^TestSecurityReproEvidencePermissions$", reproPermissionsMarker,
@@ -84,6 +85,7 @@ func TestSecurityReproEvidencePermissions(t *testing.T) {
 // work, which belongs to the parent test and is removed by it.
 func reproPermissionsChild(t *testing.T, work string) {
 	t.Helper()
+	requireACLVerifier(t)
 	// The umask of this child process only; the parent process is untouched.
 	syscall.Umask(0o022)
 	if err := os.MkdirAll(work, 0o755); err != nil {
@@ -181,6 +183,7 @@ func (sc reproCLISwap) run(t *testing.T, test, marker string) (exit int, stdout,
 // git cannot be built then.
 func reproNewCLISwap(t *testing.T, swap string) reproCLISwap {
 	t.Helper()
+	requireACLVerifier(t)
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skipf("/bin/sh is not available: %v", err)
 	}
