@@ -399,6 +399,7 @@ func TestSecurityReproOutputDirectoryReplacement(t *testing.T) {
 			decoy := reproDir(t, reproDir(t, base, "decoy-parent"), "evidence")
 			reproSentinelFile(t, decoy)
 			link := filepath.Join(base, "planted-link")
+			reproSymlink(t, filepath.Dir(decoy), link)
 			moved := filepath.Join(base, "parent-moved", "evidence")
 			return reproScenario{
 				decoy:    decoy,
@@ -407,9 +408,6 @@ func TestSecurityReproOutputDirectoryReplacement(t *testing.T) {
 				swap: func() error {
 					if err := reproMoveDir(t, parent, filepath.Join(base, "parent-moved")); err != nil {
 						return err
-					}
-					if err := os.Symlink(filepath.Dir(decoy), link); err != nil {
-						return fmt.Errorf("plant ancestor replacement symlink: %w", err)
 					}
 					return os.Rename(link, parent)
 				},
