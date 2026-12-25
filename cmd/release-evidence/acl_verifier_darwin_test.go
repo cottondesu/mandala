@@ -52,10 +52,11 @@ func TestDarwinOutputACL(t *testing.T) {
 				})
 			}
 			before := reproSnapshot(t, base)
-			n, observed := openDescriptorCount(t)
-			if !observed {
-				t.Fatal("macOS did not report open descriptors")
-			}
+			// Taken before the call whether or not macOS reports
+			// descriptors: the ACL assertions run either way, and the
+			// leak check after them does not pass on a reading that
+			// could not be taken.
+			descriptors := readOpenDescriptors(t)
 			out, err := createOutputDir(filepath.Join(parent, "evidence"), source)
 			if tc.refusal != "" {
 				if out != nil || err == nil || !strings.Contains(err.Error(), tc.refusal) {
@@ -73,7 +74,7 @@ func TestDarwinOutputACL(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			assertNoDescriptorLeak(t, n, observed)
+			requireNoDescriptorLeak(t, descriptors)
 		})
 	}
 }
@@ -105,7 +106,7 @@ func TestDarwinOutputACLReadFailure(t *testing.T) {
 	parent := reproDir(t, base, "parent")
 	reproSentinelFile(t, base)
 	before := reproSnapshot(t, base)
-	n, observed := openDescriptorCount(t)
+	descriptors := readOpenDescriptors(t)
 
 	var checked *os.File
 	t.Cleanup(func() { inspectDarwinACL = readDarwinACL })
@@ -128,7 +129,7 @@ func TestDarwinOutputACLReadFailure(t *testing.T) {
 		t.Fatalf("setup did not refuse the native ACL read error: %v, %v", out, err)
 	}
 	reproAssertUntouched(t, base, before, "an ACL read error prevents creation")
-	assertNoDescriptorLeak(t, n, observed)
+	requireNoDescriptorLeak(t, descriptors)
 }
 
 func TestDarwinOutputACLParentSwap(t *testing.T) {
