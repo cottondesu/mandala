@@ -77,6 +77,11 @@ func moveStateFixtureDir(from, to string, simulatedErrno syscall.Errno) (*stateM
 type stateFixtureSwap struct {
 	refusal        *stateMoveRefusal
 	simulatedErrno syscall.Errno
+	// sourceRemovedByCommand is set when the command under test removes the
+	// moved directory itself, as clean does with an empty .mandala. The
+	// original cannot be identified again and the refused rename cannot be
+	// repeated against it; a fresh directory at its path is moved instead.
+	sourceRemovedByCommand bool
 }
 
 func (s *stateFixtureSwap) move(from, to string) (bool, error) {
@@ -108,6 +113,18 @@ func (s *stateFixtureSwap) requireSwapSucceeded(t *testing.T, contract string, e
 	r := s.refusal
 	t.Logf("MANDALA_MOVE_PATH=os_refused errno=%d name=%s test=%s", r.errno, r.name, t.Name())
 	verifyRefusal()
+	if s.sourceRemovedByCommand {
+		// The command removed the refused source itself: nothing of it can
+		// have moved, both paths must be absent, and a fresh directory at the
+		// same path must move once the command has returned.
+		requireAbsent(t, contract, r.from)
+		requireAbsent(t, contract, r.to)
+		if err := os.Mkdir(r.from, 0700); err != nil {
+			t.Fatalf("%s: recreate the removed source for the move control: %v", contract, err)
+		}
+		r.requireMoveAfterCommand(t, contract)
+		return
+	}
 	if proofErr := r.checkUnmoved(); proofErr != nil {
 		t.Errorf("%s: verify refused move after the command: %v (original error: %v)", contract, proofErr, r.err)
 	}

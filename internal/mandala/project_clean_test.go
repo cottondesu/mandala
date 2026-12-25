@@ -58,7 +58,11 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 		staged := snapshotStateFile(t, filepath.Join(base, "stage", "state.json"))
 		decoyBefore := snapshotStateFile(t, batchStatePath(decoy))
 		stage := filepath.Join(base, "stage")
-		swap := func(s *stateFixtureSwap) error { return rebindStateDirectory(s, p1, "", stage, false) }
+		swap := func(s *stateFixtureSwap) error {
+			// When the move is refused, clean removes the original .mandala itself.
+			s.sourceRemovedByCommand = true
+			return rebindStateDirectory(s, p1, "", stage, false)
+		}
 		code, out, diagnostics, attempt := cleanWithSwapAtLoad(t, contract, p1, swap)
 		if !attempt.requirePerformed(t, contract, func() {
 			requireCleanAtOrigin(t, contract, p1, code, out, diagnostics)
