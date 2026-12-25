@@ -298,11 +298,21 @@ func requireSymlinks(t *testing.T, dir string) {
 // directoryIdentity captures a directory's identity for same-file checks.
 func directoryIdentity(t *testing.T, dir string) os.FileInfo {
 	t.Helper()
-	info, err := os.Stat(dir)
+	info, err := readDirectoryIdentity(dir)
 	if err != nil {
-		t.Fatalf("stat %s: %v", dir, err)
+		t.Fatalf("capture identity of %s: %v", dir, err)
 	}
 	return info
+}
+
+func readDirectoryIdentity(dir string) (os.FileInfo, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	// File.Stat captures the file ID before the path can be rebound on Windows.
+	info, statErr := f.Stat()
+	return info, errors.Join(statErr, f.Close())
 }
 
 // requireSameDirectory fails the test when dir is no longer the directory
