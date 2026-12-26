@@ -97,21 +97,26 @@ func settledDescriptorCount(dir string) (int, error) {
 	return settled, err
 }
 
-// listedDescriptors returns how many entries dir has, without looking at any
-// of them.
 func listedDescriptors(dir string) (int, error) {
+	names, err := listDescriptorNames(dir)
+	return len(names), err
+}
+
+// listDescriptorNames closes the listing before returning and avoids statting
+// entries through macOS devfs.
+func listDescriptorNames(dir string) ([]string, error) {
 	f, err := os.Open(dir)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	names, err := f.Readdirnames(-1)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return len(names), nil
+	return names, nil
 }
 
 // descriptorLeak compares two readings of the open descriptors of the test

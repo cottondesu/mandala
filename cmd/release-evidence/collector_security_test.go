@@ -694,7 +694,7 @@ func assertStoppedAfterFirstCommand(t *testing.T, out *outputDir, log *openLog, 
 
 // TestCollectHandlesClosedOnEarlyReturn: when Collect returns early, every
 // evidence file it had opened is closed exactly once, and on unix the process
-// holds no more descriptors than before.
+// holds no descriptors newly acquired by the failed collection.
 func TestCollectHandlesClosedOnEarlyReturn(t *testing.T) {
 	refused := errors.New("refused")
 	cases := []struct {
@@ -746,7 +746,7 @@ func TestCollectHandlesClosedOnEarlyReturn(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			before, countable := openDescriptorCount(t)
+			checkDescriptors := checkForNewDescriptors(t)
 			c, out, log, _ := securityCollector(t)
 			tc.inject(c, log)
 			err := reproCollect(t, c)
@@ -757,10 +757,7 @@ func TestCollectHandlesClosedOnEarlyReturn(t *testing.T) {
 			if err := out.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
-			after, _ := openDescriptorCount(t)
-			if countable && after != before {
-				t.Errorf("%d descriptors open after the failed collection, %d before: a handle leaked", after, before)
-			}
+			checkDescriptors()
 		})
 	}
 }

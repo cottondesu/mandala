@@ -62,6 +62,10 @@ const outputDirUnreadableDescriptorsMarker = "release-evidence-output-dir-unread
 // report it with the numbers the platform reported, and it requires a check
 // that could not read the descriptors to fail instead of passing.
 func TestOutputDirDescriptorLeakCheck(t *testing.T) {
+	if len(os.Args) == 5 && os.Args[2] == "--" && os.Args[3] == descriptorIdentityMarker {
+		testDescriptorIdentityControl(t, os.Args[4])
+		return
+	}
 	if len(os.Args) >= 4 && os.Args[2] == "--" && os.Args[3] == outputDirUnreadableDescriptorsMarker {
 		// A platform that reports nothing: no directory lists descriptors.
 		descriptorDirectories = []string{filepath.Join(t.TempDir(), "no-descriptors")}
@@ -120,4 +124,6 @@ func TestOutputDirDescriptorLeakCheck(t *testing.T) {
 			t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 1 and a failure naming the reason (%q…)", exit, stdout, stderr, want)
 		}
 	})
+
+	t.Run("descriptor identities", testDescriptorIdentityControls)
 }
