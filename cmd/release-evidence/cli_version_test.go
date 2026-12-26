@@ -12,7 +12,8 @@ import (
 // runCLIHelper launches this test binary as the real CLI through the helper
 // entry in TestCLIArguments (cli_arguments_test.go). PATH is emptied so a
 // request that passes argument validation stops at "launching git" instead of
-// running anything.
+// running anything. The darwin build without cgo stops one step earlier,
+// with the verifier refusal (validRequestRefusal).
 func runCLIHelper(t *testing.T, cwd string, args []string) (exit int, stdout, stderr string) {
 	t.Helper()
 	executable, err := os.Executable()
@@ -38,12 +39,12 @@ func TestCLIExpectedGoMinor(t *testing.T) {
 		wantExit int
 		wantText string
 	}{
-		{name: "omitted keeps BLOCKED path", wantExit: 1, wantText: "launching git to find the repo root"},
-		{name: "minor", flagArgs: []string{"-expected-go-minor", "1.26"}, wantExit: 1, wantText: "launching git"},
-		{name: "go prefix", flagArgs: []string{"-expected-go-minor", "go1.27"}, wantExit: 1, wantText: "launching git"},
-		{name: "patch", flagArgs: []string{"-expected-go-minor=1.27.1"}, wantExit: 1, wantText: "launching git"},
-		{name: "future minor", flagArgs: []string{"-expected-go-minor", "1.99"}, wantExit: 1, wantText: "launching git"},
-		{name: "surrounding whitespace", flagArgs: []string{"-expected-go-minor", " go1.27.3\t"}, wantExit: 1, wantText: "launching git"},
+		{name: "omitted keeps BLOCKED path", wantExit: 1, wantText: validRequestRefusal()},
+		{name: "minor", flagArgs: []string{"-expected-go-minor", "1.26"}, wantExit: 1, wantText: validRequestRefusal()},
+		{name: "go prefix", flagArgs: []string{"-expected-go-minor", "go1.27"}, wantExit: 1, wantText: validRequestRefusal()},
+		{name: "patch", flagArgs: []string{"-expected-go-minor=1.27.1"}, wantExit: 1, wantText: validRequestRefusal()},
+		{name: "future minor", flagArgs: []string{"-expected-go-minor", "1.99"}, wantExit: 1, wantText: validRequestRefusal()},
+		{name: "surrounding whitespace", flagArgs: []string{"-expected-go-minor", " go1.27.3\t"}, wantExit: 1, wantText: validRequestRefusal()},
 		{name: "non-numeric patch", flagArgs: []string{"-expected-go-minor", "1.27.invalid"}, wantExit: 2, wantText: `"1.27.invalid"`},
 		{name: "extra component", flagArgs: []string{"-expected-go-minor", "1.27.3.extra"}, wantExit: 2, wantText: `"1.27.3.extra"`},
 		{name: "trailing dot", flagArgs: []string{"-expected-go-minor", "1.27."}, wantExit: 2, wantText: `"1.27."`},

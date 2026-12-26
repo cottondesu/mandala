@@ -13,13 +13,10 @@ import (
 // batchResultVersion is the schema version of the batch output contract.
 const batchResultVersion = 1
 
-// Test seams: batchOpenInputFile is the data open that runs after the input
-// identity snapshot, so tests can replace the file in between, and batchSave
-// lets tests count Save calls. Both default to the real implementations.
-var (
-	batchOpenInputFile = openBatchInputFile
-	batchSave          = Save
-)
+// Test seam: batchOpenInputFile is the data open that runs after the input
+// identity snapshot, so tests can replace the file in between. It defaults to
+// the real implementation. The save of a batch apply goes through saveState.
+var batchOpenInputFile = openBatchInputFile
 
 // BatchOperation is one parsed batch input operation.
 type BatchOperation struct {
@@ -208,7 +205,12 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 	if err != nil {
 		return "", 0, err
 	}
-	original, err := Load(root)
+	p, err := openProject(root)
+	if err != nil {
+		return "", 0, err
+	}
+	defer p.Close()
+	original, err := p.load()
 	if err != nil {
 		return "", 0, err
 	}
@@ -225,7 +227,7 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 		return output, 0, nil
 	}
 	if result.Changed {
-		if err := batchSave(root, work); err != nil {
+		if err := saveState(p, work); err != nil {
 			return "", 0, err
 		}
 	}

@@ -34,7 +34,7 @@ func TestCLIArguments(t *testing.T) {
 		{name: "after double dash", after: []string{"--", "unexpected"}, wantExit: 2, wantText: "unexpected positional arguments"},
 		{name: "positional before flags", before: []string{"unexpected"}, wantExit: 2, wantText: "unexpected positional arguments"},
 		{name: "help", help: true, wantExit: 0, wantText: "Usage:"},
-		{name: "valid flags", wantExit: 1, wantText: "launching git to find the repo root"},
+		{name: "valid flags", wantExit: 1, wantText: validRequestRefusal()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

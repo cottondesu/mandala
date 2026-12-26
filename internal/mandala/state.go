@@ -36,6 +36,13 @@ func Load(root string) (State, error) {
 	return loadFromDirectory(dir)
 }
 
+// Test seam: openStateFile is the data open that runs after the state.json
+// type check, so tests can replace the file in between. It defaults to the
+// real open, which on Unix does not wait at the FIFO rendezvous.
+var openStateFile = func(dir *os.Root) (*os.File, error) {
+	return openRootedNoBlock(dir, "state.json")
+}
+
 func loadFromDirectory(dir *os.Root) (State, error) {
 	info, err := dir.Lstat("state.json")
 	if errors.Is(err, os.ErrNotExist) {
@@ -50,7 +57,7 @@ func loadFromDirectory(dir *os.Root) (State, error) {
 	if info.Size() > maxStateBytes {
 		return State{}, problem("E_STATE_INVALID", "state exceeds 1 MiB")
 	}
-	f, err := dir.Open("state.json")
+	f, err := openStateFile(dir)
 	if err != nil {
 		return State{}, fmt.Errorf("open state: %w", err)
 	}
@@ -145,22 +152,57 @@ func checkUniqueJSONKeys(decoder *json.Decoder) error {
 	return err
 }
 
-func Save(root string, s State) error {
-	dir, err := openMandalaDirectory(root)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return writeState(dir, s, true)
+// project is the handle pair one read-modify-write command keeps from load
+// through save: the project directory object and the .mandala state directory
+// object inside it that the command read. A handle follows the directory
+// object it opened, so a write through it lands in the directory that was
+// read, even when the published path is renamed away or rebound meanwhile.
+type project struct {
+	root   string
+	proj   *os.Root
+	dir    *os.Root
+	closed bool
 }
 
+// saveState is the single save seam of add, mark, done and batch apply. Tests
+// replace it to count saves and to act between load and save.
+var saveState = (*project).save
+
+// Test seam: confirmState is the save-time confirmation of save. Tests wrap it
+// to act after the confirmation passed and before the publication.
+var confirmState = (*project).confirm
+
+// openProject opens the project at root with the validation every state access
+// applies, and retains both handles. The caller is their single owner and
+// releases them with Close. On error every handle is closed.
+func openProject(root string) (*project, error) {
+	proj, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("open project directory: %w", err)
+	}
+	dir, err := openStateDirectory(proj, root)
+	if err != nil {
+		proj.Close()
+		return nil, err
+	}
+	return &project{root: root, proj: proj, dir: dir}, nil
+}
+
+// openMandalaDirectory opens the .mandala state directory of the project at
+// root for one-shot reads. The project handle is closed before it returns.
 func openMandalaDirectory(root string) (*os.Root, error) {
 	project, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, fmt.Errorf("open project directory: %w", err)
 	}
 	defer project.Close()
-	info, err := project.Lstat(".mandala")
+	return openStateDirectory(project, root)
+}
+
+// openStateDirectory opens .mandala inside the open project handle proj. root
+// is the published project path, used in messages only.
+func openStateDirectory(proj *os.Root, root string) (*os.Root, error) {
+	info, err := proj.Lstat(".mandala")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, problem("E_NO_PROJECT", "project directory %q is missing", filepath.Join(root, ".mandala"))
 	}
@@ -170,7 +212,7 @@ func openMandalaDirectory(root string) (*os.Root, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, problem("E_STATE_INVALID", "%q is not a regular directory", filepath.Join(root, ".mandala"))
 	}
-	dir, err := project.OpenRoot(".mandala")
+	dir, err := proj.OpenRoot(".mandala")
 	if err != nil {
 		return nil, fmt.Errorf("open project state directory: %w", err)
 	}
@@ -182,7 +224,63 @@ func openMandalaDirectory(root string) (*os.Root, error) {
 	return dir, nil
 }
 
-func writeState(dir *os.Root, s State, replace bool) error {
+// load reads the state from the directory this project opened.
+func (p *project) load() (State, error) {
+	return loadFromDirectory(p.dir)
+}
+
+// save writes s into the state directory this project opened. It first
+// confirms that the published project path still leads to the two directory
+// objects held by p. When it does not, nothing is written and the command
+// refuses with E_STATE_INVALID.
+func (p *project) save(s State) error {
+	if err := confirmState(p); err != nil {
+		return err
+	}
+	return writeState(p.dir, s, nil)
+}
+
+// confirm is the save-time check of the project identity. The published
+// project path is opened once more; its .mandala entry must be a real
+// directory, the same file as the state directory held by p, and the project
+// directory reached by the path must be the same file as the project
+// directory held by p. Every stat must succeed. This is an observation at one
+// moment, not a lock: a replacement after this check is not detected.
+func (p *project) confirm() error {
+	published, err := os.OpenRoot(p.root)
+	if err != nil {
+		return p.unconfirmed()
+	}
+	defer published.Close()
+	entry, entryErr := published.Lstat(".mandala")
+	pinned, pinnedErr := p.dir.Stat(".")
+	reached, reachedErr := published.Stat(".")
+	opened, openedErr := p.proj.Stat(".")
+	if entryErr != nil || pinnedErr != nil || reachedErr != nil || openedErr != nil ||
+		!entry.IsDir() || entry.Mode()&os.ModeSymlink != 0 ||
+		!os.SameFile(entry, pinned) || !os.SameFile(reached, opened) {
+		return p.unconfirmed()
+	}
+	return nil
+}
+
+func (p *project) unconfirmed() error {
+	return problem("E_STATE_INVALID", "project state directory %q can no longer be confirmed as the state directory read by this command; nothing was written", filepath.Join(p.root, ".mandala"))
+}
+
+// Close releases both handles of p. It is idempotent, so the single owner can
+// defer it and still close early.
+func (p *project) Close() error {
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	dirErr := p.dir.Close()
+	projErr := p.proj.Close()
+	return errors.Join(dirErr, projErr)
+}
+
+func writeState(dir *os.Root, s State, init *initHooks) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -196,7 +294,7 @@ func writeState(dir *os.Root, s State, replace bool) error {
 		return problem("E_STATE_INVALID", "state exceeds 1 MiB")
 	}
 	info, err := dir.Lstat("state.json")
-	if replace {
+	if init == nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return problem("E_NO_PROJECT", "state.json is missing in %q", dir.Name())
 		}
@@ -207,7 +305,7 @@ func writeState(dir *os.Root, s State, replace bool) error {
 			return problem("E_STATE_INVALID", "state.json in %q is not a regular file", dir.Name())
 		}
 	} else if err == nil {
-		return problem("E_STATE_INVALID", "state.json already exists in %q", dir.Name())
+		return initStateExists(dir.Name())
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect state before init: %w", err)
 	}
@@ -216,20 +314,94 @@ func writeState(dir *os.Root, s State, replace bool) error {
 	if err != nil {
 		return fmt.Errorf("create temporary state: %w", err)
 	}
-	defer dir.Remove(name)
-	if _, err := f.Write(data); err != nil {
+	// temporary is the identity of the written file, taken once its data is
+	// synced. It stays nil until then: the identity of a new file is not final
+	// on every file system (macOS exFAT and FAT32 report a provisional inode
+	// number until the first write), so it is never used for a decision that
+	// comes before the sync. Before the sync the identity of the created file
+	// comes only from the still-open handle, and it is used only by the
+	// cleanup: removeTemporaryState compares it with the entry at the
+	// temporary name and removes the name only when they still describe the
+	// same regular file.
+	var temporary os.FileInfo
+	committed := false
+	// The removal runs before f.Close() deliberately: until the file is
+	// synced, temporary is nil and the open handle is the only source of the
+	// temporary file's identity, and the cleanup needs that identity for its
+	// comparison with the entry at the temporary name.
+	defer func() {
+		if !committed {
+			removeTemporaryState(dir, f, name, temporary)
+		}
 		f.Close()
+	}()
+	if _, err := f.Write(data); err != nil {
 		return fmt.Errorf("write temporary state: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
 		return fmt.Errorf("sync temporary state: %w", err)
+	}
+	temporary, err = temporaryStateIdentity(f)
+	if err != nil {
+		return fmt.Errorf("inspect temporary state: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close temporary state: %w", err)
+	}
+	if init != nil && init.beforePublish != nil {
+		if err := init.beforePublish(dir); err != nil {
+			return err
+		}
+	}
+	if beforeStatePublication != nil {
+		if err := beforeStatePublication(dir, name); err != nil {
+			return err
+		}
+	}
+	if !sameTemporaryState(dir, name, temporary) {
+		return problem("E_STATE_INVALID", "temporary state changed before publication")
+	}
+	if init != nil {
+		committed, err = publishInitState(dir, name, temporary, *init)
+		return err
 	}
 	if err := dir.Rename(name, "state.json"); err != nil {
 		return fmt.Errorf("replace state: %w", err)
 	}
 	return nil
+}
+
+// temporaryStateIdentity returns the identity of the temporary state file as
+// seen through its open handle. Tests replace it to model a file system that
+// reports a provisional identity for a new file.
+var temporaryStateIdentity = (*os.File).Stat
+
+// beforeStatePublication runs, when set, after the synced temporary state file
+// has been closed and immediately before its identity is confirmed for
+// publication. It is nil in production.
+var beforeStatePublication func(dir *os.Root, name string) error
+
+// removeTemporaryState removes an unpublished temporary state file, and only
+// that file. Once the data is synced, temporary is its final identity. Before
+// that no final identity exists, so the identity of the created file is taken
+// from the still-open handle instead (f.Stat); when that fails nothing is
+// removed. Either way the entry at the temporary name is then compared with
+// that identity (sameTemporaryState: dir.Lstat, a regular file, os.SameFile),
+// and the name is removed only when they still describe the same file; the
+// name alone never decides.
+func removeTemporaryState(dir *os.Root, f *os.File, name string, temporary os.FileInfo) {
+	if temporary == nil {
+		var err error
+		if temporary, err = f.Stat(); err != nil {
+			return
+		}
+	}
+	if sameTemporaryState(dir, name, temporary) {
+		dir.Remove(name)
+	}
+}
+
+func sameTemporaryState(dir *os.Root, name string, temporary os.FileInfo) bool {
+	current, err := dir.Lstat(name)
+	return err == nil && current.Mode().IsRegular() && os.SameFile(temporary, current)
 }

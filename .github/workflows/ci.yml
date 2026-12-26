@@ -75,33 +75,469 @@ jobs:
           python - <<'PY'
           import json
           import os
+          import sys
 
-          required = {
+          # Scope: the native Windows runners of the "test" job (runner.os ==
+          # 'Windows'), once per matrix Go version (1.26.x and 1.27.x). On those
+          # runners every name below must have exactly one run event followed by
+          # exactly one pass event in the "go test -json ./..." stream. No listed
+          # test or subtest is conditional on the Go version or skips on a healthy
+          # Windows runner, so a skip, a failure, a test that never started and a
+          # test without a terminal event all fail the job.
+          #
+          # The list is a specification read in advance from the test sources; each
+          # group names its file. It is never derived from CI output. When a required
+          # subtest is renamed or added, change this list together with the source,
+          # and never drop a name because a run did not execute it.
+          # cmd/mandala/ci_windows_required_test.go checks this list against the test
+          # sources and runs this script against synthetic event streams.
+          #
+          # Names are the full "go test -json" names: a subtest follows its top level
+          # test after "/", and each space in a subtest name is an underscore.
+
+          REQUIRED = {
+              # internal/mandala/batch_file_replace_test.go
               ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputSamePathReplacement'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputSamePathReplacement/dry-run'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputSamePathReplacement/dry-run-json'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputSamePathReplacement/apply'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputSamePathReplacement/apply-json'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputSamePathReplacement/control-unreplaced'),
+              # internal/mandala/batch_file_windows_test.go
               ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputWindowsSymlink'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputWindowsSymlink/accepted'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputWindowsSymlink/retarget-rejected'),
               ('github.com/cottondesu/mandala/internal/mandala', 'TestBatchInputWindowsLongPath'),
+              # cmd/mandala/batch_windows_test.go
               ('github.com/cottondesu/mandala/cmd/mandala', 'TestCLIBatchWindowsSaveFailure'),
+              # cmd/release-evidence/output_dir_windows_test.go
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsLocalTemp'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsAnchoredCreate'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsRejectsSubstitution'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsRejectsSubstitution/distinct_native_identity'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/evidence_directory'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/01-go-test-count1.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/01-go-test-count1.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/02-go-test-shuffle.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/02-go-test-shuffle.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/03-go-test-race-shuffle.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/03-go-test-race-shuffle.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/04-go-vet.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/04-go-vet.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/05-go-build.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/05-go-build.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/06-git-diff-check.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/06-git-diff-check.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/07-initial-head.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/07-initial-head.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/08-initial-status.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/08-initial-status.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/09-go-version.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/09-go-version.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/10-go-env.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/10-go-env.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/11-final-head.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/11-final-head.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/12-final-status.stderr'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/12-final-status.stdout'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/manifest.json'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsProtectedACL/summary.md'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsRefusesUnsupportedPlacement'),
+              # cmd/release-evidence/output_acl_windows_test.go
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsNativeRefusals'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsNativeRefusals/permission_denied'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsNativeRefusals/parent_reparse_substituted_before_walk'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsNativeRefusals/sharing_violation'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirWindowsDACLQueryFailure'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWindowsPartialEvidenceACL'),
+              # cmd/release-evidence/output_dir_test.go
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirSplitAnchor'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirEstablishedAndClosed'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestOutputDirRetainedCreationIdentity'),
+              # cmd/release-evidence/collector_security_test.go
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectReportTempCollision'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectReportTempCollision/names_are_random_and_nothing_temporary_is_left'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectReportTempCollision/retried_once_with_a_new_name'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectReportTempCollision/second_collision_is_an_error'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectReportTempCollision/other_open_failure_is_not_retried'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/capture_write'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/capture_close'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/report_write'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/report_sync'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/report_close'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/close_error_after_a_failed_write_does_not_hide_the_write_error'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/later_report_write_keeps_the_earlier_reports'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/manifest_rename'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/summary_rename'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectWriteFailures/rename_diagnostic_keeps_its_shape'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn/first_report_cannot_be_opened'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn/capture_cannot_be_opened'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn/capture_write_fails'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn/report_sync_fails'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn/report_close_fails'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectHandlesClosedOnEarlyReturn/rename_fails'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingLostAncestorSwap'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingLostAncestorSwap/real_directory'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingLostAncestorSwap/removed'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingFailureIsLatched'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingFailureIsLatched/control_without_a_swap'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingFailureIsLatched/restored_before_the_end'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestCollectBindingFailureIsLatched/interrupt_flag_is_kept'),
+              # cmd/release-evidence/output_fs_test.go (decision tables, no build tag)
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/apfs_measured_flags_of_the_data_volume'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/apfs_local_volume'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/hfs+_local_volume'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/apfs_ignoring_ownership'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/apfs_not_local'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/apfs_not_local_and_ignoring_ownership'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/exfat_measured_flags'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/ms-dos_measured_flags'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/nfs'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/smbfs'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/autofs'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/devfs'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/apfs_case-sensitive_variant'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinOutputParentFilesystemSupported/empty_type'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestDarwinFilesystemName'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0xEF53'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x58465342'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x9123683E'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x1021994'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x794C7630'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x0'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x6969'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x1021997'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0xFF534D42'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x517B'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x5346544E'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x65735546'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x4D44'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x2011BAB0'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x9660'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x2FC12FC1'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0xDEADBEEF'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0xEF54'),
+              ('github.com/cottondesu/mandala/cmd/release-evidence', 'TestLinuxOutputParentFilesystemSupported/0x794C7631'),
+              # internal/mandala/init_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNormalSuccessControl'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitDoesNotReplaceStateAppearingBeforePublication'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitDoesNotReplaceStateAppearingBeforePublication/fresh'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitDoesNotReplaceStateAppearingBeforePublication/reused'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLinkFailureKeepsExistingStateAndRemovesTemp'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLinkFailureKeepsExistingStateAndRemovesTemp/link_first'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLinkFailureKeepsExistingStateAndRemovesTemp/rename_first'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnexpectedPublicationErrorStops'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnsupportedPublicationReportsCauseWithoutNewState'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitReportsCommittedStateWhenTempRemovalFails'),
+              # internal/mandala/init_rename_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNativeRenameDoesNotReplaceState'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNativeRenameDoesNotReplaceState/fresh'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNativeRenameDoesNotReplaceState/reused'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNativeRenamePublishesCompleteState'),
+              # internal/mandala/init_publish_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRenameFailureClassification'),
+              # internal/mandala/state_roundtrip_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestB5StateRoundTripStable'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestB5BatchRoundTripByteIdentical'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestB5BatchDryRunWritesNothing'),
+              # internal/mandala/git_exclude_binding_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUntrustedGitdirFileLeavesUnrelatedRepositoryUntouched'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUntrustedGitdirFileLeavesUnrelatedRepositoryUntouched/exclude_file_with_known_content'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUntrustedGitdirFileLeavesUnrelatedRepositoryUntouched/exclude_file_absent'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUntrustedGitdirFileLeavesUnrelatedRepositoryUntouched/info_directory_absent'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUntrustedGitdirFileLeavesUnrelatedRepositoryUntouched/relative_pointer'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitCommandUntrustedGitdirFileLeavesUnrelatedRepositoryUntouched'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUntrustedCommondirFileLeavesUnrelatedRepositoryUntouched'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitForeignLinkedWorktreeGitdirLeavesOtherRepositoryUntouched'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitDoesNotLetGitEnvironmentRedirectExcludeTarget'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitDoesNotLetGitEnvironmentRedirectExcludeTarget/GIT_COMMON_DIR'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitDoesNotLetGitEnvironmentRedirectExcludeTarget/GIT_DIR_with_GIT_WORK_TREE'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLegitimateLayoutsStillReceiveExcludeRule'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLegitimateLayoutsStillReceiveExcludeRule/plain_repository'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLegitimateLayoutsStillReceiveExcludeRule/project_nested_inside_a_repository'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLegitimateLayoutsStillReceiveExcludeRule/legacy_in-tree_real-directory_submodule'),
+              # internal/mandala/git_exclude_layout_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutNoticesByDefault'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutRefusesUnderRefusalVariant'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutNoticesUnderOmissionVariant'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutNoticesThroughCommandByDefault'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata/linked_worktree'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata/project_nested_inside_a_linked_worktree'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata/gitfile-based_submodule'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata/separate_Git_directory'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitUnverifiedGitLayoutsProduceDecisionWithoutWritingGitMetadata/relative_commondir_file'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitManualExcludeRuleWorkaround'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitManualExcludeRuleWorkaround/refusal/gitdir_file'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitManualExcludeRuleWorkaround/refusal/linked_worktree'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitManualExcludeRuleWorkaround/omission/gitdir_file'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitManualExcludeRuleWorkaround/omission/linked_worktree'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/absolute_Git_directory_flagged_as_truncated'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/common_directory_flagged_as_truncated'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/absolute_Git_directory_without_final_LF'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/common_directory_without_final_LF'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/two_records'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/interior_CR'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/two_trailing_CRs'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/relative_record'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/empty_record'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/absolute_Git_directory_with_one_trailing_CR'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitRefusesTruncatedGitRecords/common_directory_with_one_trailing_CR'),
+              # internal/mandala/git_worktree_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitLinkedWorktreeLeavesMainRepositoryExcludeUntouched'),
+              # internal/mandala/git_command_test.go
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestLimitedOutputFlagsTruncation'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestRunGitCommandReportsTruncatedOutput'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/LF-terminated_record'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/one_trailing_CR'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/two_trailing_CRs'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/interior_CR'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/no_final_LF'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/two_records'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/empty_record'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/relative_record'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestFramedGitPathAcceptsOneCompleteRecord/complete_record_flagged_as_truncated'),
+              # internal/mandala/git_exclude_notice_test.go (v0.5.2 R4, Decision 5)
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState/linked_worktree/write_error'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState/linked_worktree/short_write'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState/separate_Git_directory/write_error'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState/separate_Git_directory/short_write'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState/gitdir_file/write_error'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeWriteFailureKeepsPublishedState/gitdir_file/short_write'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeRepeatsAfterClean'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeRepeatsAfterClean/linked_worktree'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeRepeatsAfterClean/separate_Git_directory'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNormalLayoutWritesNothingToStderr'),
+              ('github.com/cottondesu/mandala/internal/mandala', 'TestInitNoticeBestEffortDoesNotCoverResultOutput'),
           }
-          passed = set()
-          with open(os.path.join(os.environ['RUNNER_TEMP'], 'mandala-tests.jsonl'), encoding='utf-8') as stream:
-              for line in stream:
-                  event = json.loads(line)
-                  name = event.get('Test', '')
-                  key = (event.get('Package'), name.split('/')[0])
-                  if key not in required:
-                      continue
-                  if event.get('Action') in ('skip', 'fail'):
-                      raise SystemExit('Required Windows regression did not pass: ' + name)
-                  if event.get('Action') == 'pass' and '/' not in name:
-                      passed.add(key)
-          if passed != required:
-              raise SystemExit('Missing native Windows regressions: ' + repr(required - passed))
-          print('All required native Windows regressions executed and passed without skips')
+
+          PACKAGES = frozenset(package for package, _ in REQUIRED)
+          TESTS = frozenset(key for key in REQUIRED if '/' not in key[1])
+          # Actions that say nothing about the state of a test.
+          IGNORED = ('output', 'build-output', 'start', 'pause', 'cont')
+
+
+          def list_required():
+              for package, test in sorted(REQUIRED):
+                  print(package, test)
+
+
+          def verify():
+              problems = []
+              # Actions seen per name, in order, for required names and for names that
+              # sit above a required subtest (an intermediate level of a nested
+              # subtest). An intermediate level is tolerated when it is consistent;
+              # it is never required, because not every Go toolchain reports it.
+              actions = {}
+              package_actions = {package: [] for package in PACKAGES}
+              path = os.path.join(os.environ['RUNNER_TEMP'], 'mandala-tests.jsonl')
+              with open(path, encoding='utf-8', errors='replace') as stream:
+                  for number, line in enumerate(stream, 1):
+                      if not line.strip():
+                          continue
+                      try:
+                          event = json.loads(line)
+                      except ValueError:
+                          problems.append('line %d of mandala-tests.jsonl is not a go test -json event: %r'
+                                          % (number, line.strip()[:160]))
+                          continue
+                      if not isinstance(event, dict):
+                          problems.append('line %d of mandala-tests.jsonl is not a go test -json event' % number)
+                          continue
+                      action = event.get('Action')
+                      package = event.get('Package')
+                      test = event.get('Test')
+                      if action in IGNORED:
+                          continue
+                      if not isinstance(action, str):
+                          problems.append('line %d of mandala-tests.jsonl has no Action' % number)
+                          continue
+                      if test is None:
+                          if package in PACKAGES:
+                              package_actions[package].append(action)
+                          continue
+                      if not isinstance(test, str) or not test:
+                          problems.append('line %d of mandala-tests.jsonl has an invalid Test name' % number)
+                          continue
+                      key = (package, test)
+                      if key in REQUIRED or (package in PACKAGES and (package, test.split('/')[0]) in TESTS
+                                            and any(required[1].startswith(test + '/') for required in REQUIRED
+                                                    if required[0] == package)):
+                          actions.setdefault(key, []).append(action)
+                      elif package in PACKAGES and (package, test.split('/')[0]) in TESTS:
+                          # A name under a required test that this list does not know:
+                          # the source and the list disagree.
+                          problems.append('unexpected test under a required Windows regression (the list and the source disagree): %s %s (%s)'
+                                          % (package, test, action))
+
+              def describe(key):
+                  return '%s %s' % key
+
+              for key in sorted(REQUIRED):
+                  seen = actions.get(key)
+                  if not seen:
+                      problems.append('never started on this runner: ' + describe(key))
+                  elif seen == ['run']:
+                      problems.append('started but has no terminal event: ' + describe(key))
+                  elif seen != ['run', 'pass']:
+                      problems.append('did not run and pass exactly once (%s): %s'
+                                      % (', '.join(seen), describe(key)))
+              for key, seen in sorted(actions.items()):
+                  if key not in REQUIRED and seen != ['run', 'pass']:
+                      problems.append('intermediate level did not run and pass exactly once (%s): %s'
+                                      % (', '.join(seen), describe(key)))
+              # "go test -json" reports no run event for a package: apart
+              # from the ignored actions, a package that tested successfully
+              # has exactly one pass event. A build failure, a fail or a skip
+              # of the package is reported here.
+              for package in sorted(PACKAGES):
+                  seen = package_actions[package]
+                  if seen != ['pass']:
+                      problems.append('package did not pass exactly once (%s): %s'
+                                      % (', '.join(seen), package))
+
+              if problems:
+                  raise SystemExit('\n'.join('Required native Windows regressions: ' + problem
+                                             for problem in problems))
+              print('All required native Windows regressions executed and passed without skips')
+              print('%d tests and %d subtests in %d packages each ran once and passed'
+                    % (len(TESTS), len(REQUIRED) - len(TESTS), len(PACKAGES)))
+
+
+          if sys.argv[1:] == ['--list']:
+              list_required()
+          elif len(sys.argv) > 1:
+              raise SystemExit('usage: verify [--list]')
+          else:
+              verify()
           PY
       - name: Vet
         run: go vet ./...
       - name: Build
         run: go build ./...
+      - name: Verify the no-cgo evidence collector refuses on macOS
+        if: matrix.os == 'macos-15'
+        run: |
+          set -euo pipefail
+          # Scope: the macOS runners of the test job, once per matrix Go version
+          # (1.26.x and 1.27.x). The evidence collector verifies macOS extended
+          # ACLs through cgo. A build without cgo cannot verify them, so it has to
+          # refuse with exit 1 before it creates anything, instead of writing
+          # evidence that was not checked. The refusal text belongs to
+          # cmd/release-evidence; this step matches one stable fragment of it and
+          # the exit code, never a Git or Go failure.
+          fragment='cannot verify macOS extended ACLs'
+          check="$RUNNER_TEMP/release-evidence-nocgo-check"
+          work="$check/work"
+          outside="$check/not-a-repository"
+          evidence="$check/evidence"
+          mkdir -p "$work" "$outside"
+          printf 'keep\n' > "$work/keep.txt"
+          work_before="$(ls -A "$work")"
+          keep_before="$(shasum -a 256 "$work/keep.txt")"
+          tree_before="$(git status --porcelain)"
+          candidate="$(git rev-parse HEAD)"
+          case "$candidate" in
+            *[!0-9a-f]*|'') echo "HEAD is not a hexadecimal commit id: $candidate" >&2; exit 1 ;;
+          esac
+          if [ "${#candidate}" -ne 40 ] && [ "${#candidate}" -ne 64 ]; then
+            echo "HEAD is not a full commit id: $candidate" >&2
+            exit 1
+          fi
+          failures=()
+          absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+          built_with() { go version -m "$1" | grep -E "(^|[[:space:]])build[[:space:]]+$2$" > /dev/null; }
+
+          # 1. A build without cgo refuses with exit 1 and creates nothing. The
+          #    arguments are valid, so an argument, Git or Go error cannot be
+          #    what stops it. The capture files exist before the listing is
+          #    taken, so the listing comparison sees the collector's effect only.
+          CGO_ENABLED=0 go build -o "$check/release-evidence-nocgo" ./cmd/release-evidence
+          built_with "$check/release-evidence-nocgo" 'CGO_ENABLED=0' \
+            || { echo "the collector was not built with CGO_ENABLED=0" >&2; exit 1; }
+          : > "$check/nocgo.stdout"
+          : > "$check/nocgo.stderr"
+          check_before="$(ls -A "$check" | sort)"
+          code=0
+          "$check/release-evidence-nocgo" -output "$evidence" -candidate "$candidate" \
+            > "$check/nocgo.stdout" 2> "$check/nocgo.stderr" || code=$?
+          refusal="$(cat "$check/nocgo.stderr")"
+          [ "$code" -eq 1 ] || failures+=("the no-cgo build exited $code, want 1")
+          [ ! -s "$check/nocgo.stdout" ] || failures+=("the no-cgo build wrote to stdout")
+          [ "$(printf '%s\n' "$refusal" | wc -l | tr -d ' ')" -eq 1 ] \
+            || failures+=("the refusal is not exactly one line: $refusal")
+          case "$refusal" in
+            'release-evidence: '*) ;;
+            *) failures+=("the refusal does not start with 'release-evidence: ': $refusal") ;;
+          esac
+          case "$refusal" in
+            *"$fragment"*) ;;
+            *) failures+=("the refusal does not say that macOS extended ACLs cannot be verified: $refusal") ;;
+          esac
+          absent "$evidence" || failures+=("the no-cgo build created the output directory")
+          [ "$(ls -A "$work")" = "$work_before" ] || failures+=("the no-cgo build changed the work directory")
+          [ "$(shasum -a 256 "$work/keep.txt")" = "$keep_before" ] || failures+=("the no-cgo build changed the sentinel file")
+          [ "$(ls -A "$check" | sort)" = "$check_before" ] || failures+=("the no-cgo build created an unexpected entry")
+          [ "$(git status --porcelain)" = "$tree_before" ] || failures+=("the no-cgo build changed the checkout")
+
+          # 2. Negative control: invalid arguments stop the same binary earlier
+          #    with the usage error 2, without the refusal. The step does not
+          #    accept that outcome as the refusal.
+          code=0
+          "$check/release-evidence-nocgo" -output "$evidence" \
+            > "$check/invalid.stdout" 2> "$check/invalid.stderr" || code=$?
+          case "$(cat "$check/invalid.stderr")" in
+            *"$fragment"*) failures+=("the usage error carries the refusal") ;;
+          esac
+          [ "$code" -eq 2 ] || failures+=("without -candidate the no-cgo build exited $code, want 2")
+          absent "$evidence" || failures+=("the no-cgo build created the output directory after a usage error")
+
+          # 3. The cgo-enabled build is the one that can verify ACLs. It is not
+          #    stopped by the availability check, so from a directory outside
+          #    every Git repository it proceeds to its normal Git step and stops
+          #    there: exit 1 for the missing repository, not for ACLs.
+          if git -C "$outside" rev-parse --show-toplevel > /dev/null 2>&1; then
+            echo "$outside is inside a Git repository" >&2
+            exit 1
+          fi
+          CGO_ENABLED=1 go build -o "$check/release-evidence-cgo" ./cmd/release-evidence
+          built_with "$check/release-evidence-cgo" 'CGO_ENABLED=1' \
+            || { echo "the collector was not built with CGO_ENABLED=1" >&2; exit 1; }
+          : > "$check/cgo.stdout"
+          : > "$check/cgo.stderr"
+          check_before="$(ls -A "$check" | sort)"
+          code=0
+          (cd "$outside" && "$check/release-evidence-cgo" -output "$check/evidence-cgo" -candidate "$candidate" \
+            > "$check/cgo.stdout" 2> "$check/cgo.stderr") || code=$?
+          report="$(cat "$check/cgo.stderr")"
+          [ "$code" -eq 1 ] || failures+=("the cgo build exited $code outside a repository, want 1")
+          case "$report" in
+            *'git rev-parse'*) ;;
+            *) failures+=("the cgo build did not reach its Git step outside a repository: $report") ;;
+          esac
+          case "$report" in
+            *"$fragment"*) failures+=("the cgo build refused for lack of an ACL verifier: $report") ;;
+          esac
+          absent "$check/evidence-cgo" || failures+=("the cgo build created the output directory outside a repository")
+          [ "$(ls -A "$check" | sort)" = "$check_before" ] || failures+=("the cgo build created an unexpected entry")
+          [ "$(ls -A "$work")" = "$work_before" ] || failures+=("the cgo build changed the work directory")
+          [ "$(shasum -a 256 "$work/keep.txt")" = "$keep_before" ] || failures+=("the cgo build changed the sentinel file")
+          [ "$(git status --porcelain)" = "$tree_before" ] || failures+=("the cgo build changed the checkout")
+
+          if [ "${#failures[@]}" -ne 0 ]; then
+            printf 'no-cgo collector check: %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
+          echo "The no-cgo build refused with exit 1: $refusal"
+          echo "The cgo build is available and reached its Git step outside a repository"
 
   race:
     name: Race - ubuntu-24.04 - Go ${{ matrix.go }}

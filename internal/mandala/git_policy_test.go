@@ -173,7 +173,8 @@ func TestGitExcludeRollbackRejectsReplacedInfoDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := appendGitExcludeRule(excludePath)
+	repository := retainFixtureRepository(t, root)
+	change, err := repository.appendRule()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +182,11 @@ func TestGitExcludeRollbackRejectsReplacedInfoDirectory(t *testing.T) {
 	infoPath := filepath.Dir(excludePath)
 	originalInfoPath := infoPath + "-original"
 	if err := os.Rename(infoPath, originalInfoPath); err != nil {
-		t.Fatal(err)
+		// An open directory handle can make a rename fail on Windows.
+		requireSwapSucceeded(t, "git exclude rollback", err, func() error {
+			control := initFixtureRepository(t, nil)
+			return os.Rename(filepath.Join(control, ".git", "info"), filepath.Join(control, ".git", "info-original"))
+		})
 	}
 	target := t.TempDir()
 	if err := os.Symlink(target, infoPath); err != nil {
@@ -221,10 +226,11 @@ func TestGitExcludeRollbackRemovesEmptyCreatedFile(t *testing.T) {
 	if statErr != nil || closeErr != nil {
 		t.Fatal(errors.Join(statErr, closeErr))
 	}
+	repository := retainFixtureRepository(t, root)
 	change := gitExcludeChange{
-		path:     excludePath,
-		identity: identity,
-		created:  true,
+		repository: repository,
+		identity:   identity,
+		created:    true,
 	}
 
 	if err := change.rollback(); err != nil {

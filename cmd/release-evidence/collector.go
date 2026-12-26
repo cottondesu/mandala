@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,13 +121,25 @@ type Manifest struct {
 
 // Collector owns one evidence run.
 type Collector struct {
-	RepoRoot, OutputDir, Candidate, GoPath, ExpectedMinor string
-	AllowDirty                                            bool
-	Runner                                                Runner
-	Ctx                                                   context.Context
-	StartedUTC                                            string
+	RepoRoot, Candidate, GoPath, ExpectedMinor string
+	Output                                     *outputDir // pinned evidence directory; every write goes through it
+	AllowDirty                                 bool
+	Runner                                     Runner
+	Ctx                                        context.Context
+	StartedUTC                                 string
+
+	// Failure-injection seams for tests. Both are nil in production.
+	openFile func(root *os.Root, name string, flag int) (evidenceSink, error)
+	rename   func(root *os.Root, oldName, newName string) error
 
 	m *Manifest
+}
+
+// evidenceSink is what an evidence write needs from an open file.
+type evidenceSink interface {
+	Write(p []byte) (int, error)
+	Sync() error
+	Close() error
 }
 
 func (c *Collector) Manifest() *Manifest { return c.m }
@@ -135,7 +151,7 @@ func (c *Collector) Collect() error {
 		CollectorArgv: os.Args,
 		StartedUTC:    c.StartedUTC,
 		RepoRoot:      c.RepoRoot,
-		OutputDir:     c.OutputDir,
+		OutputDir:     c.Output.path,
 		CandidateSHA:  c.Candidate,
 		AllowDirty:    c.AllowDirty,
 		ReleaseStatus: StatusRUNNING,
@@ -230,10 +246,10 @@ func (c *Collector) fillRecord(rec *CommandRecord, res ExecResult) error {
 	rec.ExitCode = &code
 	rec.WaitError = res.WaitError
 	var err error
-	if rec.StdoutFile, rec.StdoutSHA256, rec.StdoutBytes, err = writeCapture(c.OutputDir, rec, ".stdout", res.Stdout); err != nil {
+	if rec.StdoutFile, rec.StdoutSHA256, rec.StdoutBytes, err = c.writeCapture(rec, ".stdout", res.Stdout); err != nil {
 		return err
 	}
-	if rec.StderrFile, rec.StderrSHA256, rec.StderrBytes, err = writeCapture(c.OutputDir, rec, ".stderr", res.Stderr); err != nil {
+	if rec.StderrFile, rec.StderrSHA256, rec.StderrBytes, err = c.writeCapture(rec, ".stderr", res.Stderr); err != nil {
 		return err
 	}
 	switch {
@@ -247,9 +263,17 @@ func (c *Collector) fillRecord(rec *CommandRecord, res ExecResult) error {
 	return nil
 }
 
-func writeCapture(dir string, rec *CommandRecord, ext string, b []byte) (file, sha string, size int, err error) {
+// writeCapture writes one capture through the pinned evidence directory. The
+// file is created exclusively under its fixed name: an entry already there,
+// whatever it is, is never followed, truncated, retried or removed, and its
+// open failure is reported. No fsync, as before.
+func (c *Collector) writeCapture(rec *CommandRecord, ext string, b []byte) (file, sha string, size int, err error) {
 	name := fmt.Sprintf("%02d-%s%s", rec.ID, rec.Slug, ext)
-	if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+	s, err := c.openEvidenceFile(c.Output.child, name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return "", "", 0, rootedPathError(err, "open", filepath.Join(c.Output.path, name))
+	}
+	if err := writeEvidence(s, b, false); err != nil {
 		return "", "", 0, err
 	}
 	sum := sha256.Sum256(b)
@@ -443,31 +467,124 @@ func (c *Collector) finalize(hard, soft []string) {
 
 // persist writes manifest.json atomically (temp file + fsync + rename).
 func (c *Collector) persist() error {
+	c.mergeBindingReason()
 	data, err := json.MarshalIndent(c.m, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := filepath.Join(c.OutputDir, "manifest.json.tmp")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, filepath.Join(c.OutputDir, "manifest.json")); err != nil {
+	if err := c.writeReport("manifest.json", data, true); err != nil {
 		return err
 	}
 	return c.writeSummary()
+}
+
+// mergeBindingReason verifies that the published path still leads to the
+// pinned evidence directory and folds a lost binding into the manifest before
+// it is serialised: the reason is listed once and the release status can no
+// longer be PASS. The interrupt flag is left as it is.
+func (c *Collector) mergeBindingReason() {
+	if c.Output == nil {
+		return
+	}
+	c.Output.verify()
+	if c.Output.bindingErr == nil {
+		return
+	}
+	reason := c.Output.bindingErr.Error()
+	for _, r := range c.m.BlockedReasons {
+		if r == reason {
+			c.m.ReleaseStatus = StatusBLOCKED
+			return
+		}
+	}
+	c.m.BlockedReasons = append(c.m.BlockedReasons, reason)
+	c.m.ReleaseStatus = StatusBLOCKED
+}
+
+// openEvidenceFile opens name below root through the pinned directory,
+// exclusively unless flag says otherwise, and never follows a link at name.
+func (c *Collector) openEvidenceFile(root *os.Root, name string, flag int) (evidenceSink, error) {
+	if c.openFile != nil {
+		return c.openFile(root, name, flag)
+	}
+	return root.OpenFile(name, flag, evidenceFilePerm)
+}
+
+// renameEvidence renames oldName onto newName below root.
+func (c *Collector) renameEvidence(root *os.Root, oldName, newName string) error {
+	if c.rename != nil {
+		return c.rename(root, oldName, newName)
+	}
+	return root.Rename(oldName, newName)
+}
+
+// writeEvidence writes all of data to s, syncs it when asked, and closes it
+// exactly once. A close error is reported when nothing failed before it;
+// otherwise the earlier error is kept.
+func writeEvidence(s evidenceSink, data []byte, sync bool) error {
+	n, err := s.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err == nil && sync {
+		err = s.Sync()
+	}
+	if cerr := s.Close(); cerr != nil && err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// reportTempAttempts is how many random temporary names a report may try.
+const reportTempAttempts = 2
+
+// createReportTemp creates the temporary file of a report exclusively under
+// a random name. Only a collision on such a name is retried, once, with a new
+// random name; a second collision is an error, as is any other open failure,
+// which keeps its first diagnostic. An entry that is already there is left
+// alone.
+func (c *Collector) createReportTemp(name string) (tmp string, s evidenceSink, err error) {
+	for attempt := 1; ; attempt++ {
+		tmp, err = reportTempName(name)
+		if err != nil {
+			return "", nil, err
+		}
+		s, err = c.openEvidenceFile(c.Output.child, tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		if !errors.Is(err, fs.ErrExist) || attempt == reportTempAttempts {
+			return tmp, s, err
+		}
+	}
+}
+
+func reportTempName(name string) (string, error) {
+	var buf [8]byte
+	if _, err := cryptorand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("temporary file name for %s: %w", name, err)
+	}
+	return fmt.Sprintf("%s.%x.tmp", name, buf), nil
+}
+
+// writeReport writes data to the final name in the evidence directory through
+// a temporary file: created exclusively under a random name, written,
+// optionally synced, closed, then renamed onto the final name. Every step
+// goes through the pinned directory; nothing is opened by path.
+//
+// A failure before the rename removes only the temporary file this call
+// created and keeps its primary error. After a failed rename the temporary
+// file is left in place, as before.
+func (c *Collector) writeReport(name string, data []byte, sync bool) error {
+	tmp, s, err := c.createReportTemp(name)
+	if err != nil {
+		return rootedPathError(err, "open", filepath.Join(c.Output.path, tmp))
+	}
+	if err := writeEvidence(s, data, sync); err != nil {
+		if rmErr := c.Output.child.Remove(tmp); rmErr != nil {
+			return errors.Join(err, fmt.Errorf("remove %s: %w", filepath.Join(c.Output.path, tmp), rmErr))
+		}
+		return err
+	}
+	return rootedLinkError(c.renameEvidence(c.Output.child, tmp, name), filepath.Join(c.Output.path, tmp), filepath.Join(c.Output.path, name))
 }
 
 func (c *Collector) writeSummary() error {
@@ -507,11 +624,7 @@ func (c *Collector) writeSummary() error {
 	for _, d := range m.Disclaimers {
 		fmt.Fprintf(b, "- %s\n", d)
 	}
-	tmp := filepath.Join(c.OutputDir, "summary.md.tmp")
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(c.OutputDir, "summary.md"))
+	return c.writeReport("summary.md", []byte(b.String()), false)
 }
 
 func nowUTC() string { return time.Now().UTC().Format(time.RFC3339Nano) }

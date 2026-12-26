@@ -54,14 +54,14 @@ func run(args []string, start string, stdin io.Reader, stdout, stderr io.Writer,
 	if len(remaining) == 0 {
 		return writeError(stderr, problem("E_USAGE", "missing command; use --help"))
 	}
-	output, code, err := execute(remaining[0], remaining[1:], start, *project, stdin)
+	output, code, err := execute(remaining[0], remaining[1:], start, *project, stdin, stderr)
 	if err != nil {
 		return writeError(stderr, err)
 	}
 	return writeResult(stdout, stderr, output, code)
 }
 
-func execute(name string, args []string, start, project string, stdin io.Reader) (string, int, error) {
+func execute(name string, args []string, start, project string, stdin io.Reader, stderr io.Writer) (string, int, error) {
 	switch name {
 	case "init", "add", "mark", "done", "status", "gaps", "show", "clean", "batch":
 	default:
@@ -111,7 +111,7 @@ func execute(name string, args []string, start, project string, stdin io.Reader)
 				root = filepath.Join(start, root)
 			}
 		}
-		return "", 0, Init(root, s)
+		return initCommand(root, s, stderr)
 	}
 	if name == "clean" {
 		return "", 0, Clean(start, project)
@@ -120,7 +120,12 @@ func execute(name string, args []string, start, project string, stdin io.Reader)
 	if err != nil {
 		return "", 0, err
 	}
-	s, err := Load(root)
+	p, err := openProject(root)
+	if err != nil {
+		return "", 0, err
+	}
+	defer p.Close()
+	s, err := p.load()
 	if err != nil {
 		return "", 0, err
 	}
@@ -129,17 +134,17 @@ func execute(name string, args []string, start, project string, stdin io.Reader)
 		if err := s.Add(positional[0], *optional); err != nil {
 			return "", 0, err
 		}
-		return "", 0, Save(root, s)
+		return "", 0, saveState(p, s)
 	case "mark":
 		if err := s.Mark(positional[0], Status(positional[1])); err != nil {
 			return "", 0, err
 		}
-		return "", 0, Save(root, s)
+		return "", 0, saveState(p, s)
 	case "done":
 		if err := s.Mark(positional[0], Done); err != nil {
 			return "", 0, err
 		}
-		return "", 0, Save(root, s)
+		return "", 0, saveState(p, s)
 	case "status":
 		code := 0
 		if s.Counts().RequiredOpen > 0 {
