@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,20 +39,32 @@ func startRuntimePoller() error {
 }
 
 // descriptorReading is one reading of the open descriptors of the test
-// process: how many were open, or err, the reason the platform did not
-// report them.
+// process. A failed observation records the reason in err.
 type descriptorReading struct {
-	count int
-	err   error
+	count      int
+	identities map[int]descriptorIdentity
+	err        error
 }
 
-// openDescriptorCount returns how many descriptors the test process has open,
-// and whether the platform reports it. When it does not, the reason is in the
-// test log.
-func openDescriptorCount(t *testing.T) (int, bool) {
+// openDescriptorCount takes a baseline for the output-directory leak checks
+// and reports whether it could be observed.
+func openDescriptorCount(t *testing.T) (descriptorReading, bool) {
 	t.Helper()
-	reading := readOpenDescriptors(t)
-	return reading.count, reading.err == nil
+	reading := readOutputDirDescriptors(t)
+	return reading, reading.err == nil
+}
+
+func readOutputDirDescriptors(t *testing.T) descriptorReading {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return readOpenDescriptors(t)
+	}
+	// A subprocess from an earlier test can still release its pidfd.
+	identities, err := readDescriptorIdentities()
+	if err != nil {
+		t.Log(err)
+	}
+	return descriptorReading{identities: identities, err: err}
 }
 
 // readOpenDescriptors returns how many descriptors the test process has open.
@@ -120,35 +133,35 @@ func listDescriptorNames(dir string) ([]string, error) {
 }
 
 // descriptorLeak compares two readings of the open descriptors of the test
-// process. It returns nil when both readings were taken and the counts agree,
-// a report naming the reading that could not be taken when the platform does
-// not report the descriptors, and a leak report when the counts differ.
+// process. When identities were recorded, only a newly open descriptor is
+// reported as a leak. With count readings, the two counts must agree.
 func descriptorLeak(before, after descriptorReading) error {
 	switch {
 	case before.err != nil:
 		return fmt.Errorf("descriptor leak check NOT_RUN: %w", before.err)
 	case after.err != nil:
 		return fmt.Errorf("descriptor leak check NOT_RUN: %w", after.err)
+	case before.identities != nil && after.identities != nil:
+		return descriptorIdentityLeak(before.identities, after.identities)
 	case before.count != after.count:
 		return fmt.Errorf("%d descriptors were open before and %d are open now: a handle was not closed", before.count, after.count)
 	}
 	return nil
 }
 
-// assertNoDescriptorLeak fails when the number of open descriptors changed
-// between before and now. It is a no-op where the platform does not report it.
-func assertNoDescriptorLeak(t *testing.T, before int, countable bool) {
+// assertNoDescriptorLeak reports NOT_RUN when either reading is unavailable.
+func assertNoDescriptorLeak(t *testing.T, before descriptorReading, countable bool) {
 	t.Helper()
 	if !countable {
 		t.Log("descriptor leak check NOT_RUN: the open descriptors could not be read before the operation")
 		return
 	}
-	after := readOpenDescriptors(t)
+	after := readOutputDirDescriptors(t)
 	if after.err != nil {
 		t.Log("descriptor leak check NOT_RUN: the open descriptors could not be read after the operation")
 		return
 	}
-	if err := descriptorLeak(descriptorReading{count: before}, after); err != nil {
+	if err := descriptorLeak(before, after); err != nil {
 		t.Fatal(err)
 	}
 }

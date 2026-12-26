@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -15,16 +16,21 @@ const descriptorIdentityMarker = "release-evidence-descriptor-identity-helper"
 
 func testDescriptorIdentityControls(t *testing.T) {
 	fixtureFD := regexp.MustCompile(`leaked fixture uses descriptor (\d+)`)
-	for _, tc := range []struct {
+	type control struct {
 		name string
 		leak bool
-	}{
+	}
+	cases := []control{
 		{"normal release", false},
 		{"unrelated close", false},
 		{"new leak", true},
 		{"unrelated close and new leak", true},
 		{"reused descriptor number", true},
-	} {
+	}
+	if runtime.GOOS == "linux" {
+		cases = append(cases, control{"output directory: unrelated close", false}, control{"output directory: unrelated close and new leak", true})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Run each fixture without subprocesses from earlier tests, so
 			// the descriptor closed by the fixture is the one reused.
@@ -71,7 +77,14 @@ func testDescriptorIdentityControl(t *testing.T, scenario string) {
 
 	existing := createDescriptorFixture(t, filepath.Join(dir, "existing"))
 	existingFD := existing.Fd()
-	check := checkForNewDescriptors(t)
+	var check func()
+	if outputDirScenario, ok := strings.CutPrefix(scenario, "output directory: "); ok {
+		scenario = outputDirScenario
+		before, countable := openDescriptorCount(t)
+		check = func() { assertNoDescriptorLeak(t, before, countable) }
+	} else {
+		check = checkForNewDescriptors(t)
+	}
 	if scenario == "reused descriptor number" {
 		closeDescriptorFixture(t, existing)
 	}

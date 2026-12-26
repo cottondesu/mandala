@@ -67,7 +67,10 @@ func TestOutputDirDescriptorCount(t *testing.T) {
 	})
 }
 
-const outputDirUnreadableDescriptorsMarker = "release-evidence-output-dir-unreadable-descriptors-helper"
+const (
+	outputDirUnreadableDescriptorsMarker = "release-evidence-output-dir-unreadable-descriptors-helper"
+	outputDirExactCountLeakMarker        = "release-evidence-output-dir-exact-count-leak-helper"
+)
 
 // TestOutputDirDescriptorLeakCheck is the control for the descriptor leak
 // checks. It leaves a descriptor open on purpose and requires the check to
@@ -78,6 +81,10 @@ func TestOutputDirDescriptorLeakCheck(t *testing.T) {
 		testDescriptorIdentityControl(t, os.Args[4])
 		return
 	}
+	if len(os.Args) == 4 && os.Args[2] == "--" && os.Args[3] == outputDirExactCountLeakMarker {
+		testExactCountLeakControl(t)
+		return
+	}
 	if len(os.Args) >= 4 && os.Args[2] == "--" && os.Args[3] == outputDirUnreadableDescriptorsMarker {
 		// A platform that reports nothing: no directory lists descriptors.
 		descriptorDirectories = []string{filepath.Join(t.TempDir(), "no-descriptors")}
@@ -85,25 +92,12 @@ func TestOutputDirDescriptorLeakCheck(t *testing.T) {
 		return
 	}
 
-	before := readOpenDescriptors(t)
-	if before.err != nil {
-		t.Fatalf("the platform must report the open descriptors of the test process: %v", before.err)
-	}
-	leftOpen, err := os.Create(filepath.Join(t.TempDir(), "left-open"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	open := readOpenDescriptors(t)
-	want := fmt.Sprintf("%d descriptors were open before and %d are open now: a handle was not closed", before.count, before.count+1)
-	if err := descriptorLeak(before, open); err == nil || err.Error() != want {
-		t.Fatalf("leak check with a descriptor left open = %v, want %q", err, want)
-	}
-	if err := leftOpen.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := descriptorLeak(before, readOpenDescriptors(t)); err != nil {
-		t.Fatalf("leak check after closing it: %v", err)
-	}
+	t.Run("exact count leak and release", func(t *testing.T) {
+		exit, stdout, stderr := reproRunHelper(t, "^TestOutputDirDescriptorLeakCheck$", outputDirExactCountLeakMarker, t.TempDir(), os.Environ())
+		if exit != 0 {
+			t.Fatalf("exact-count leak control exited %d, stdout=%q stderr=%q", exit, stdout, stderr)
+		}
+	})
 
 	t.Run("a reading the platform could not take", func(t *testing.T) {
 		beforeErr := errors.New("open /dev/fd: operation not permitted")
@@ -138,4 +132,27 @@ func TestOutputDirDescriptorLeakCheck(t *testing.T) {
 	})
 
 	t.Run("descriptor identities", testDescriptorIdentityControls)
+}
+
+func testExactCountLeakControl(t *testing.T) {
+	t.Helper()
+	before := readOpenDescriptors(t)
+	if before.err != nil {
+		t.Fatalf("the platform must report the open descriptors of the test process: %v", before.err)
+	}
+	leftOpen, err := os.Create(filepath.Join(t.TempDir(), "left-open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := readOpenDescriptors(t)
+	want := fmt.Sprintf("%d descriptors were open before and %d are open now: a handle was not closed", before.count, before.count+1)
+	if err := descriptorLeak(before, open); err == nil || err.Error() != want {
+		t.Fatalf("leak check with a descriptor left open = %v, want %q", err, want)
+	}
+	if err := leftOpen.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := descriptorLeak(before, readOpenDescriptors(t)); err != nil {
+		t.Fatalf("leak check after closing it: %v", err)
+	}
 }

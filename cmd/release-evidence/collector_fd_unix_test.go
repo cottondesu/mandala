@@ -34,12 +34,19 @@ func checkForNewDescriptors(t *testing.T) func() {
 		if err != nil {
 			t.Fatalf("descriptor leak check NOT_RUN: after collection: %v", err)
 		}
-		for fd, identity := range after {
-			if previous, ok := before[fd]; !ok || previous != identity {
-				t.Errorf("descriptor %d (device %d, inode %d) is newly open: a handle was not closed", fd, identity.device, identity.inode)
-			}
+		if err := descriptorIdentityLeak(before, after); err != nil {
+			t.Error(err)
 		}
 	}
+}
+
+func descriptorIdentityLeak(before, after map[int]descriptorIdentity) error {
+	for fd, identity := range after {
+		if previous, ok := before[fd]; !ok || previous != identity {
+			return fmt.Errorf("descriptor %d (device %d, inode %d) is newly open: a handle was not closed", fd, identity.device, identity.inode)
+		}
+	}
+	return nil
 }
 
 func readDescriptorIdentities() (map[int]descriptorIdentity, error) {
