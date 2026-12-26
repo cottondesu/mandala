@@ -12,12 +12,24 @@ import (
 	"testing"
 )
 
+const outputDirDescriptorCountMarker = "release-evidence-output-dir-descriptor-count-helper"
+
 // TestOutputDirDescriptorCount checks what every descriptor leak check in this
 // package relies on: the platform reports how many descriptors the test
 // process has open, and the number moves only when the test moves them. The
 // Go runtime opens descriptors behind the first pipe and behind every child
 // process; neither may look like a handle the code under test did not close.
 func TestOutputDirDescriptorCount(t *testing.T) {
+	if len(os.Args) != 4 || os.Args[2] != "--" || os.Args[3] != outputDirDescriptorCountMarker {
+		// This control needs exact counts, so take them in a process with
+		// no child descriptor still closing from an earlier test.
+		exit, stdout, stderr := reproRunHelper(t, "^TestOutputDirDescriptorCount$", outputDirDescriptorCountMarker, t.TempDir(), os.Environ())
+		if exit != 0 {
+			t.Fatalf("descriptor count control exited %d, stdout=%q stderr=%q", exit, stdout, stderr)
+		}
+		return
+	}
+
 	before := readOpenDescriptors(t)
 	if before.err != nil {
 		t.Fatalf("the platform must report the open descriptors of the test process: %v", before.err)
