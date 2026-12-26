@@ -586,7 +586,12 @@ func (g reproGitTool) run(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), reproTimeout)
 	defer cancel()
-	argv := append([]string{"-c", "core.autocrlf=false", "-c", "core.excludesFile=", "-C", dir}, args...)
+	// Automatic maintenance stays off in these throwaway repositories: git
+	// commit otherwise starts a detached "git maintenance run --auto" that
+	// takes .git/objects/maintenance.lock after the command has returned,
+	// so the tree changes while a test compares it with an earlier snapshot.
+	argv := append([]string{"-c", "core.autocrlf=false", "-c", "core.excludesFile=",
+		"-c", "maintenance.auto=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, g.path, argv...)
 	cmd.Env = g.env(filepath.Dir(g.path))
 	cmd.WaitDelay = reproTimeout
