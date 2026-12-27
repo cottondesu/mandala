@@ -1040,6 +1040,7 @@ func TestInternalSelectionAPIsRefuseSwappedDirectories(t *testing.T) {
 				}
 				attempt := withSelectionSwap(t, swap.match(observed), func(s *stateFixtureSwap) error { return swap.swap(s, f, stage) })
 				var failure error
+				selectedReturned := false
 				switch api {
 				case "Load":
 					_, failure = loadStateReproBounded(t, contract, f.project)
@@ -1050,9 +1051,9 @@ func TestInternalSelectionAPIsRefuseSwappedDirectories(t *testing.T) {
 						selected, err := selectProject(f.deep, "")
 						return selectionOutcome{selected: selected, err: err}
 					})
+					selectedReturned = got.selected != nil
 					if got.selected != nil {
 						got.selected.Close()
-						t.Errorf("%s: selectProject returned a project", contract)
 					}
 					failure = got.err
 				}
@@ -1060,8 +1061,23 @@ func TestInternalSelectionAPIsRefuseSwappedDirectories(t *testing.T) {
 					if failure != nil {
 						t.Errorf("%s: %s refused although nothing was swapped: %v", contract, api, failure)
 					}
+					// Nothing moved: the selection must still succeed and
+					// neither the selected nor a foreign state may change.
+					// Clean removes the selected state by contract, so its
+					// own state is not required to be unchanged here.
+					if api == "selectProject" && !selectedReturned {
+						t.Errorf("%s: selectProject returned no project although nothing was swapped", contract)
+					}
+					if api != "Clean" {
+						before.requireUnchanged(t, contract)
+					}
+					staged.requireUnchanged(t, contract)
+					decoyBefore.requireUnchanged(t, contract)
 				}) {
 					return
+				}
+				if api == "selectProject" && selectedReturned {
+					t.Errorf("%s: selectProject returned a project", contract)
 				}
 				requireProblem(t, contract+"; "+api, failure, "E_STATE_INVALID", "project directory changed while opening")
 				own := before
