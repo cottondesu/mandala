@@ -11,8 +11,9 @@ import (
 // TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle checks that clean
 // removes .mandala only through the project handle it opened. The handles
 // follow the directory objects, so a project path renamed away during the run
-// does not send the removal elsewhere, and a .mandala entry that was replaced
-// during the run is refused.
+// does not send the removal elsewhere. A .mandala entry that was replaced
+// during the run is compared with the state directory that was read before
+// the first removal, so the refusal leaves the state file in place.
 func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 	const contract = "clean removed a directory through a name"
 
@@ -52,6 +53,9 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 	t.Run(".mandala entry replaced during the run", func(t *testing.T) {
 		base := t.TempDir()
 		p1 := newReproProject(t, filepath.Join(base, "proj"), "goal A", "alpha")
+		pinnedDir := filepath.Join(p1, ".mandala")
+		pinnedDirBefore := directoryIdentity(t, pinnedDir)
+		pinnedBefore := snapshotStateFile(t, batchStatePath(p1))
 		decoy := newReproProject(t, filepath.Join(base, "decoy"), "goal B", "decoy-cell")
 		fixStateMtime(t, batchStatePath(decoy), rebindFixed)
 		copyStateFile(t, batchStatePath(decoy), filepath.Join(base, "stage", "state.json"), rebindFixed)
@@ -71,16 +75,24 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 			return
 		}
 
-		// The .mandala entry no longer leads to the directory that was read:
-		// clean refuses with the existing diagnostic.
+		// The .mandala entry no longer leads to the directory that was read.
+		// clean compares the live entry with the state directory it holds
+		// before it removes anything, so it refuses with the existing
+		// diagnostic and the refusal comes before the first removal.
 		requireStateRefusal(t, contract, code, out, diagnostics, "mandala: E_STATE_INVALID: project directory changed during cleanup\n")
 		// The replacement directory keeps its state file, and nothing else.
 		foreign := staged
 		foreign.path = batchStatePath(p1)
-		foreign.requireUnchanged(t, contract+": the replaced .mandala entry was removed or changed")
+		requireUnmovedForeignState(t, contract, foreign, decoyBefore)
 		requireOnlyStateFile(t, p1)
-		// The directory that was read lost only its state file.
-		requireDirEntries(t, contract, filepath.Join(p1, ".mandala.old"), nil)
+		// The state directory that was read keeps its own state file, with its
+		// bytes, mode, mtime and identity, in its own directory object.
+		pinned := pinnedBefore
+		pinned.path = filepath.Join(p1, ".mandala.old", "state.json")
+		pinned.requireUnchanged(t, contract+"; clean removed the state file from the directory it had read")
+		requireSameDirectory(t, contract+"; the state directory that was read was replaced", filepath.Join(p1, ".mandala.old"), pinnedDirBefore)
+		requireNoStateTempFiles(t, contract, filepath.Join(p1, ".mandala.old"))
+		requireDirEntries(t, contract, filepath.Join(p1, ".mandala.old"), []string{"state.json"})
 		requireDirEntries(t, contract, p1, []string{".mandala", ".mandala.old"})
 	})
 }

@@ -200,9 +200,14 @@ func Clean(start, override string) error {
 }
 
 // clean removes state.json, and the .mandala directory when that leaves it
-// empty, only through the handles the project opened. When the .mandala entry
-// no longer leads to the state directory that was read, nothing is removed
-// from the project and the command refuses.
+// empty, only through the handles the project opened. Before state.json is
+// removed, the .mandala entry of the held project directory is compared with
+// the held state directory: when the entry no longer leads to the state
+// directory that was read, nothing is removed from the project and the
+// command refuses. When the entry changes after that comparison, state.json
+// has already been removed through the held state directory, the removal of
+// the .mandala entry from the project is refused, and the command refuses
+// the same way.
 func (p *project) clean() error {
 	_, err := p.dir.Lstat("state.json")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -212,6 +217,9 @@ func (p *project) clean() error {
 		return fmt.Errorf("inspect state: %w", err)
 	}
 	if _, err := loadFromDirectory(p.dir); err != nil {
+		return err
+	}
+	if err := p.confirmStateDirectory(); err != nil {
 		return err
 	}
 	if err := p.dir.Remove("state.json"); err != nil {
