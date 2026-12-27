@@ -81,6 +81,16 @@ func withHandleLedger(t *testing.T) *handleLedger {
 // A root is probed with a stat that would succeed on an open root; an
 // observation is released when it says so and, where it holds a metadata
 // handle, when that handle is closed.
+// metadataHandleIsClosed reports whether a metadata handle answers Stat with
+// the closed-handle error of its platform. It applies to the observation
+// handles only; an ordinary os.Root keeps its own os.ErrClosed contract.
+func metadataHandleIsClosed(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrClosed) || closedMetadataHandleError(err)
+}
+
 func (l *handleLedger) released() error {
 	var held []string
 	for n, root := range l.roots {
@@ -93,7 +103,7 @@ func (l *handleLedger) released() error {
 			held = append(held, fmt.Sprintf("observation %d of %s is not released", n, recorded.path))
 		}
 		if handle := recorded.observation.handle; handle != nil {
-			if _, err := handle.Stat(); !errors.Is(err, os.ErrClosed) {
+			if _, err := handle.Stat(); !metadataHandleIsClosed(err) {
 				held = append(held, fmt.Sprintf("observation %d of %s still holds its metadata handle (%v)", n, recorded.path, err))
 			}
 		}

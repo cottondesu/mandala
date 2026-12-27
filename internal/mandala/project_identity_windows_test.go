@@ -3,7 +3,6 @@
 package mandala
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,7 +48,7 @@ func TestProjectObservationOnWindowsReadsItsIdentityThroughAHandle(t *testing.T)
 			t.Fatalf("%s: the %s observation of %s is not the identity the metadata handle reports", contract, name, path)
 		}
 		observation.close()
-		if _, err := observation.handle.Stat(); !errors.Is(err, os.ErrClosed) {
+		if _, err := observation.handle.Stat(); !metadataHandleIsClosed(err) {
 			t.Fatalf("%s: the metadata handle of the %s observation of %s answered %v after the observation was released, want a closed handle",
 				contract, name, path, err)
 		}
