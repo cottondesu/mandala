@@ -225,6 +225,9 @@ func (p *project) clean() error {
 	if err := p.dir.Remove("state.json"); err != nil {
 		return fmt.Errorf("remove state: %w", err)
 	}
+	if afterStateRemoval != nil {
+		afterStateRemoval(p)
+	}
 	directory, err := p.dir.Open(".")
 	if err != nil {
 		return fmt.Errorf("inspect project directory after cleanup: %w", err)
@@ -247,6 +250,11 @@ func (p *project) clean() error {
 	}
 	return nil
 }
+
+// afterStateRemoval is called by clean once state.json has been removed
+// through the held state directory and before the state directory is
+// inspected for other entries. Tests replace it to act in that interval.
+var afterStateRemoval func(p *project)
 
 // confirmStateDirectory checks that the .mandala entry of the held project
 // directory still is the state directory held by p. This is an observation

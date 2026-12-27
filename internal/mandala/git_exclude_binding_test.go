@@ -674,3 +674,172 @@ func gitProbeArgs(prefix ...string) func(args []string) bool {
 		return len(args) >= len(prefix) && slices.Equal(args[:len(prefix)], prefix)
 	}
 }
+
+// TestInitRefusesTheProjectThatChangedBeforeAGitProbe protects the
+// confirmation in front of every Git probe, which the probes that move the
+// project while Git runs cannot reach on their own: it refuses before Git is
+// asked anything. The project directory changes after init selected it, with
+// its state directory, and before the Git phase: the project moves away and
+// another repository takes its name. The first probe would run in that other
+// repository; putting the project back while the probe runs lets the
+// confirmation behind the probe pass, so an answer collected about the other
+// repository would be consumed without the confirmation in front of it.
+// Init must refuse before the probe and write nothing.
+func TestInitRefusesTheProjectThatChangedBeforeAGitProbe(t *testing.T) {
+	requireGit(t)
+	const contract = "init asked Git about a directory other than the selected project"
+	repo := initFixtureRepository(t, nil)
+	// An empty boundary is reused by init, so the state directory is
+	// acquired before the Git phase.
+	if err := os.Mkdir(filepath.Join(repo, ".mandala"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	foreign := initFixtureRepository(t, nil)
+	repoBefore, foreignBefore := readFixtureExclude(t, repo), readFixtureExclude(t, foreign)
+	moved := filepath.Join(filepath.Dir(repo), "moved-project")
+
+	var swap stateFixtureSwap
+	var swapErr error
+	swapped := false
+	// The project changes right after the selected state directory was
+	// opened, after the ancestors were checked and before the Git phase.
+	opener := openSelectionRoot
+	openSelectionRoot = func(parent *os.Root, name string) (*os.Root, error) {
+		root, err := opener(parent, name)
+		if err != nil || swapped || parent == nil || name != ".mandala" {
+			return root, err
+		}
+		swapped = true
+		if aside, err := swap.move(repo, moved); aside {
+			swapErr = swap.replace(foreign, repo)
+		} else {
+			swapErr = err
+		}
+		return root, nil
+	}
+	t.Cleanup(func() { openSelectionRoot = opener })
+
+	// Without the confirmation in front of the probe, Git runs in the
+	// repository that took the project's name; the project is put back while
+	// the probe runs, so that the confirmation behind the probe alone would
+	// accept the answer.
+	probes := 0
+	original := runGit
+	runGit = func(gitPath, directory string, args ...string) (gitCommandResult, error) {
+		probes++
+		result, err := original(gitPath, directory, args...)
+		if swap.refusal == nil {
+			if renameErr := os.Rename(repo, foreign); renameErr != nil {
+				t.Errorf("%s: put the other repository back: %v", contract, renameErr)
+			} else if renameErr := os.Rename(moved, repo); renameErr != nil {
+				t.Errorf("%s: put the project back: %v", contract, renameErr)
+			} else {
+				swapped = false
+			}
+		}
+		return result, err
+	}
+	t.Cleanup(func() { runGit = original })
+
+	code, out, diagnostics := runTestCommand(repo, "init", "guard fixture")
+	if swapped && swap.refusal == nil {
+		// The project moved and Git was not asked: put both back.
+		if err := os.Rename(repo, foreign); err != nil {
+			t.Fatalf("%s: put the other repository back: %v", contract, err)
+		}
+		if err := os.Rename(moved, repo); err != nil {
+			t.Fatalf("%s: put the project back: %v", contract, err)
+		}
+	}
+	swap.requireSwapSucceeded(t, contract, swapErr, func() {
+		// The move was refused: nothing was swapped and init ran on the
+		// project directory it had selected.
+		if code != 0 || out != "" || diagnostics != "" {
+			t.Errorf("%s: init on the unmoved project: exit %d, stdout %q, stderr %q", contract, code, out, diagnostics)
+		}
+		requireStateExists(t, repo)
+		requireExcludeRuleAppended(t, repo, repoBefore)
+	})
+	if swap.refusal != nil {
+		return
+	}
+
+	requireStateRefusal(t, contract, code, out, diagnostics,
+		"mandala: E_IO: could not establish repository-local ignore for .mandala: detect Git worktree: "+
+			"the project directory could not be confirmed: project directory changed while opening\n")
+	if probes != 0 {
+		t.Errorf("%s: Git was asked %d question(s) about the directory that took the project's name", contract, probes)
+	}
+	// Nothing was published into either directory, and neither repository's
+	// exclude file was touched.
+	requireDirEntries(t, contract, filepath.Join(repo, ".mandala"), nil)
+	requireNoStateTempFiles(t, contract, filepath.Join(repo, ".mandala"))
+	requireAbsent(t, contract, filepath.Join(foreign, ".mandala"))
+	requireSameExclude(t, contract, repo, repoBefore)
+	requireSameExclude(t, contract, foreign, foreignBefore)
+}
+
+// requireSameExclude fails the test when the exclude file of the repository
+// at root is no longer what it was when before was read.
+func requireSameExclude(t *testing.T, contract, root string, before excludeSnapshot) {
+	t.Helper()
+	after := readFixtureExclude(t, root)
+	switch {
+	case after.present != before.present:
+		t.Errorf("%s: the exclude file of %s went from present=%t to present=%t", contract, root, before.present, after.present)
+	case before.present && !bytes.Equal(after.content, before.content):
+		t.Errorf("%s: the exclude file of %s was changed to %q; want %q", contract, root, after.content, before.content)
+	}
+}
+
+// TestInitRollsBackWhenTheGitEntryBecomesALink keeps the .git entry
+// observation of the Git binding no-follow. A link at the .git entry that
+// still leads to the repository containing the project is not the plain .git
+// entry the repository was bound to: the appended rule is rolled back and
+// init refuses, exactly as it does when the entry is gone.
+func TestInitRollsBackWhenTheGitEntryBecomesALink(t *testing.T) {
+	requireSymlinks(t, t.TempDir())
+	root := initFixtureRepository(t, nil)
+	excludePath := fixtureExcludePath(t, root)
+	before, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(root, ".git-moved")
+	var attempt rebindAttempt
+	original := gitExcludeAfterProbe
+	t.Cleanup(func() { gitExcludeAfterProbe = original })
+	gitExcludeAfterProbe = func() {
+		attempt.swaps++
+		attempt.err = os.Rename(filepath.Join(root, ".git"), moved)
+		if attempt.err == nil {
+			attempt.err = os.Symlink(moved, filepath.Join(root, ".git"))
+		}
+	}
+	control := func() error {
+		controlRoot := initFixtureRepository(t, nil)
+		return os.Rename(filepath.Join(controlRoot, ".git"), controlRoot+".git-moved")
+	}
+
+	code, stdout, diagnostics := runTestCommand(root, "init", "goal")
+
+	attempt.requirePerformed(t, gitMetadataBindingContract, control)
+	if code != 2 || stdout != "" {
+		t.Errorf("%s: init after the .git entry became a link: exit=%d stdout=%q, want exit 2 and empty stdout; stderr=%q",
+			gitMetadataBindingContract, code, stdout, diagnostics)
+	}
+	for _, fragment := range []string{"E_IO", "repository-local ignore", "no longer the repository that contains this project"} {
+		if !strings.Contains(diagnostics, fragment) {
+			t.Errorf("%s: diagnostics lack %q: %q", gitMetadataBindingContract, fragment, diagnostics)
+		}
+	}
+	if strings.Contains(diagnostics, "rollback skipped") {
+		t.Errorf("%s: rollback did not complete through the retained handles: %q", gitMetadataBindingContract, diagnostics)
+	}
+	if stateFilePresent(root) {
+		t.Errorf("%s: init created %s although it refused: stderr=%q", gitMetadataBindingContract, gitStatePath, diagnostics)
+	}
+	if after, err := os.ReadFile(filepath.Join(moved, "info", "exclude")); err != nil || string(after) != string(before) {
+		t.Errorf("exclude file was not restored: %q, %v; want %q", after, err, before)
+	}
+}
