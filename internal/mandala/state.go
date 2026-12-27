@@ -30,12 +30,17 @@ type wireCell struct {
 // Load reads the state of the project at the exact root. It is the one-shot
 // selection of a project for a read: the project and its state directory are
 // acquired, verified and released inside, and only the state is returned.
+// Load needs an operational root: a directory that can only be searched
+// keeps the ordinary open failure, whatever its .mandala entry means.
 func Load(root string) (State, error) {
-	p, err := selectExactProject(root)
+	p, err := selectCandidateProject(root)
 	if err != nil {
-		return State{}, err
+		return State{}, selectionFailure(err)
 	}
 	defer p.Close()
+	if err := p.acquireStateDirectory(); err != nil {
+		return State{}, err
+	}
 	return p.load()
 }
 
