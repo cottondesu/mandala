@@ -3,6 +3,7 @@ package mandala
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -588,7 +589,7 @@ func TestSelectionStopsAtInvalidNearestBoundary(t *testing.T) {
 				if err != nil {
 					t.Fatalf("resolve %s: %v", near, err)
 				}
-				want := "mandala: E_STATE_INVALID: \"" + filepath.Join(observed, ".mandala") + "\" is not a regular directory\n"
+				want := fmt.Sprintf("mandala: E_STATE_INVALID: %q is not a regular directory\n", filepath.Join(observed, ".mandala"))
 				before := snapshotStateFile(t, batchStatePath(f.project))
 				decoyBefore := snapshotStateFile(t, batchStatePath(f.decoy))
 				for _, op := range []selectionOp{selectionOps[0], selectionOps[3], selectionOps[4], selectionOps[7], selectionOps[8]} {
@@ -605,7 +606,7 @@ func TestSelectionStopsAtInvalidNearestBoundary(t *testing.T) {
 				}
 				// Load names an exact target too: the invalid entry is refused there.
 				_, err = loadStateReproBounded(t, contract, near)
-				requireProblem(t, contract+"; Load", err, "E_STATE_INVALID", "\""+filepath.Join(observed, ".mandala")+"\" is not a regular directory")
+				requireProblem(t, contract+"; Load", err, "E_STATE_INVALID", fmt.Sprintf("%q is not a regular directory", filepath.Join(observed, ".mandala")))
 				before.requireUnchanged(t, contract+"; the project above the invalid entry was written")
 				decoyBefore.requireUnchanged(t, contract+"; the symlinked state directory was written")
 			})
