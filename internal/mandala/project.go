@@ -278,7 +278,7 @@ func cleanAtPath(start string, bindCWD bool, override string) error {
 // a file or a link, and the operating system refuses a directory that is not
 // empty. The comparison before it is an observation at one moment, not a
 // lock, so the entry that occupies the name at the moment of the removal is
-// the one removed. Nothing below the project directory is touched otherwise.
+// the one removed. The final removal acts only on the name .mandala directly below the project directory; the state file inside it was already removed through the held state directory before this point.
 func (p *project) clean() error {
 	_, err := p.dir.Lstat("state.json")
 	if errors.Is(err, fs.ErrNotExist) {

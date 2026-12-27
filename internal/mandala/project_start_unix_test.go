@@ -67,6 +67,15 @@ func requireNearestProjectStatus(t *testing.T, contract string, code int, out, d
 
 // startRefusalHandleCases adds the selection outcomes of a start whose first
 // observation is not the directory validated before it.
+// requireNothingOpened states that a start refused before its first open left
+// no trace: no start directory was opened and no observation was handed out.
+func requireNothingOpened(t *testing.T, contract string, opens *int, ledger *handleLedger) {
+	t.Helper()
+	if *opens != 0 || len(ledger.roots) != 0 || len(ledger.observations) != 0 {
+		t.Errorf("%s: the start was opened before the refusal: opens %d, roots %d, observations %d", contract, *opens, len(ledger.roots), len(ledger.observations))
+	}
+}
+
 func startRefusalHandleCases() []handleOutcomeCase {
 	return []handleOutcomeCase{
 		{
@@ -223,6 +232,65 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 		unlockSearchOnly(t, locked)
 		requireOnlyStateFile(t, locked)
 	})
+	// clean names its exact invocation directory, so from the search-only
+	// start itself the boundary decision is made without --project.
+	t.Run("implicit clean from the start without a boundary", func(t *testing.T) {
+		base := t.TempDir()
+		locked := filepath.Join(base, "locked")
+		if err := os.Mkdir(locked, 0700); err != nil {
+			t.Fatal(err)
+		}
+		requireSearchOnly(t, locked)
+		t.Chdir(locked)
+		code, out, diagnostics := runFromWorkingDirectory("clean")
+		requireCleanAtOrigin(t, contract, locked, code, out, diagnostics)
+		unlockSearchOnly(t, locked)
+		requireDirEntries(t, contract, locked, nil)
+	})
+	t.Run("implicit clean from the start above an invalid boundary", func(t *testing.T) {
+		base := t.TempDir()
+		locked := filepath.Join(base, "locked")
+		if err := os.Mkdir(locked, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, ".mandala"), []byte("not a directory\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		requireSearchOnly(t, locked)
+		resolved, err := canonicalDirectory(locked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "mandala: E_STATE_INVALID: \"" + filepath.Join(resolved, ".mandala") + "\" is not a regular directory\n"
+		t.Chdir(locked)
+		code, out, diagnostics := runFromWorkingDirectory("clean")
+		requireStateRefusal(t, contract+"; clean", code, out, diagnostics, want)
+		requireLoadOpenFailure(t, contract, locked)
+	})
+	t.Run("implicit clean from the start above a valid boundary", func(t *testing.T) {
+		base := t.TempDir()
+		locked, err := canonicalDirectory(newReproProject(t, filepath.Join(base, "locked"), "goal A", "alpha"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotStateFile(t, batchStatePath(locked))
+		requireSearchOnly(t, locked)
+		root, openErr := os.OpenRoot(locked)
+		if root != nil {
+			root.Close()
+		}
+		if !errors.Is(openErr, fs.ErrPermission) {
+			t.Fatalf("%s: opening the search-only directory: %v", contract, openErr)
+		}
+		want := "mandala: E_IO: open project directory: " + openErr.Error() + "\n"
+		t.Chdir(locked)
+		code, out, diagnostics := runFromWorkingDirectory("clean")
+		requireStateRefusal(t, contract+"; clean", code, out, diagnostics, want)
+		requireLoadOpenFailure(t, contract, locked)
+		before.requireUnchanged(t, contract)
+		unlockSearchOnly(t, locked)
+		requireOnlyStateFile(t, locked)
+	})
 }
 
 // TestCurrentDirectorySelectionRequiresWorkingDirectoryIdentity refuses a
@@ -236,35 +304,50 @@ func TestCurrentDirectorySelectionRequiresWorkingDirectoryIdentity(t *testing.T)
 	before := snapshotStateFile(t, batchStatePath(f.project))
 	decoy := snapshotStateFile(t, batchStatePath(f.decoy))
 	cases := []struct {
-		name string
-		run  func() (int, string, string)
+		name   string
+		target string
+		run    func() (int, string, string)
 	}{
-		{"status from the named directory", func() (int, string, string) {
+		{"status from the named directory", f.project, func() (int, string, string) {
 			return runClaimingWorkingDirectory(f.project, "status", "--json")
 		}},
-		{"status from a subdirectory", func() (int, string, string) {
+		{"status from a subdirectory", f.deep, func() (int, string, string) {
 			return runClaimingWorkingDirectory(f.deep, "status", "--json")
 		}},
-		{"clean", func() (int, string, string) {
+		{"clean", f.project, func() (int, string, string) {
 			return runClaimingWorkingDirectory(f.project, "clean")
 		}},
-		{"batch apply", func() (int, string, string) {
+		{"batch apply", f.project, func() (int, string, string) {
 			return runClaimingWorkingDirectory(f.project, "batch", "--file", input)
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			canonical, cerr := canonicalDirectory(tc.target)
+			if cerr != nil {
+				t.Fatalf("%s; %s: canonical start: %v", contract, tc.name, cerr)
+			}
+			opens := countStartOpens(t, canonical)
+			ledger := withHandleLedger(t)
 			code, out, diagnostics := tc.run()
 			requireStateRefusal(t, contract+"; "+tc.name, code, out, diagnostics, selectionDiagnostic)
+			requireNothingOpened(t, contract+"; "+tc.name, opens, ledger)
 			before.requireUnchanged(t, contract)
 			decoy.requireUnchanged(t, contract)
 			requireDirEntries(t, contract, fresh, nil)
 		})
 	}
 	t.Run("init", func(t *testing.T) {
+		canonical, cerr := canonicalDirectory(fresh)
+		if cerr != nil {
+			t.Fatalf("%s; init: canonical start: %v", contract, cerr)
+		}
+		opens := countStartOpens(t, canonical)
+		ledger := withHandleLedger(t)
 		var diagnostics bytes.Buffer
 		_, code, err := initCommandAt(fresh, true, newInitState(t), &diagnostics)
 		requireProblem(t, contract, err, "E_STATE_INVALID", "project directory changed while opening")
+		requireNothingOpened(t, contract+"; init", opens, ledger)
 		if code != 0 || diagnostics.Len() != 0 {
 			t.Errorf("%s: init wrote before the refusal: code %d, %q", contract, code, diagnostics.String())
 		}
