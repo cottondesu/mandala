@@ -106,7 +106,7 @@ func presenceOfUnopenable(err error) error {
 	if !errors.As(err, &candidate) {
 		return err
 	}
-	entry, observeErr := observeDirectory(filepath.Join(candidate.path, ".mandala"))
+	entry, observeErr := observeEntry(filepath.Join(candidate.path, ".mandala"))
 	if observeErr != nil {
 		if errors.Is(observeErr, fs.ErrNotExist) {
 			return problem("E_NO_PROJECT", "project directory %q is missing", filepath.Join(candidate.path, ".mandala"))
@@ -281,11 +281,10 @@ func selectionFailure(err error) error {
 }
 
 // directoryObservation is one eager observation of the identity of the
-// directory at a path. The identity is read at observation time, without
-// following a link at the final element, so that a later os.SameFile
-// comparison describes the directory that was there and not whatever
-// occupies the path when the comparison is made. On Windows the identity is
-// read through a metadata handle that stays open until close.
+// directory at a path. The identity is read at observation time, so that a
+// later os.SameFile comparison describes the directory that was there and
+// not whatever occupies the path when the comparison is made. On Windows the
+// identity is read through a metadata handle that stays open until close.
 type directoryObservation struct {
 	info     os.FileInfo
 	handle   *os.File
@@ -303,12 +302,29 @@ func (o *directoryObservation) close() {
 	}
 }
 
-// observeDirectory observes the directory at path eagerly. Links in the path
-// components are followed, as any path lookup follows them; a link at the
-// final element is not. On Windows project_identity_windows.go replaces it
-// once during package initialization with a handle-derived observation,
-// because Windows reads a file ID lazily.
+// observeDirectory observes the directory at path eagerly. A link at the
+// final element is followed, as the directories are followed everywhere in a
+// path: the project directory, its ancestors and the directories named in
+// them are components of the path to the project, not its boundary. On
+// Windows project_identity_windows.go replaces it once during package
+// initialization with a handle-derived observation, because Windows reads a
+// file ID lazily.
 var observeDirectory = func(path string) (*directoryObservation, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	return &directoryObservation{info: info}, nil
+}
+
+// observeEntry observes the entry at path eagerly and without following a
+// link at the final element, as os.Lstat does. It is the observation of the
+// entries that decide what a directory is: the .mandala entry, which must be
+// a plain directory to be a project boundary, and the .git entry. Links in
+// the path components are followed as before. On Windows
+// project_identity_windows.go replaces it once during package initialization
+// with a handle-derived observation, because Windows reads a file ID lazily.
+var observeEntry = func(path string) (*directoryObservation, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -419,7 +435,7 @@ func (l *searchLevel) entry(name string) (os.FileInfo, error) {
 	if l.root != nil {
 		return l.root.Lstat(name)
 	}
-	observation, err := observeDirectory(filepath.Join(l.path, name))
+	observation, err := observeEntry(filepath.Join(l.path, name))
 	if err != nil {
 		return nil, err
 	}
@@ -430,11 +446,16 @@ func (l *searchLevel) entry(name string) (os.FileInfo, error) {
 // parent takes hold of the parent of the held directory and proves on the
 // way that the parent still contains, under the name the child was reached
 // through, the directory the child stands for. A readable parent is held as
-// a root and the proof is its own entry for the child. A parent that can
-// only be searched is held by observations alone: the named child and the
-// parent are observed eagerly and compared with what is held, and the parent
-// is observed again before it is relied upon. Only a failed observation or a
-// mismatch refuses; errors are staged as in openObservedDirectory.
+// a root and the proof is its own entry for the child: a plain entry must
+// be the directory the child was opened as, and a link is followed by its
+// path, as the path to the child goes through it, and must lead to that
+// directory. A rooted stat cannot make that proof for a link that leads out
+// of the parent, which os.Root refuses to follow.
+// A parent that can only be searched is held by observations alone: the named
+// child and the parent are observed eagerly and compared with what is held,
+// and the parent is observed again before it is relied upon. Only a failed
+// observation or a mismatch refuses; errors are staged as in
+// openObservedDirectory.
 func (l *searchLevel) parent(openStage, inspectStage string) (*searchLevel, error) {
 	parentPath, base := filepath.Dir(l.path), filepath.Base(l.path)
 	child, err := l.identity()
@@ -447,6 +468,17 @@ func (l *searchLevel) parent(openStage, inspectStage string) (*searchLevel, erro
 		if err != nil {
 			root.Close()
 			return nil, stageFailure(inspectStage, err)
+		}
+		if !isPlainDirectory(entry) {
+			// The entry is a link. It is followed by its path, and it must
+			// lead to the directory the child was opened as.
+			linked, err := observeDirectory(l.path)
+			if err != nil {
+				root.Close()
+				return nil, stageFailure(inspectStage, err)
+			}
+			linked.close()
+			entry = linked.info
 		}
 		if !isPlainDirectory(entry) || !os.SameFile(entry, child) {
 			root.Close()

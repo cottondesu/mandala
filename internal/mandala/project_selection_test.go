@@ -476,6 +476,53 @@ func TestDiscoveryRefusesStartDirectorySwappedBeforeItsParentOpens(t *testing.T)
 	}
 }
 
+// TestDiscoveryFollowsALinkedEntryThatLeadsToTheHeldDirectory is the other
+// side of the containment proof: the entry of the parent that leads to the
+// held directory is followed, as every path component is, so a link that
+// leads to the directory discovery holds lets discovery continue through it.
+// Only an entry that leads elsewhere refuses, which the test above covers.
+// On Windows a junction at the start of the walk is such a linked entry,
+// which project_junction_windows_test.go covers natively.
+func TestDiscoveryFollowsALinkedEntryThatLeadsToTheHeldDirectory(t *testing.T) {
+	const contract = "discovery refused a linked entry that led to the directory it held"
+	ops := []selectionOp{selectionOps[0], selectionOps[3]}         // status, add
+	paths := []selectionPath{selectionPaths[1], selectionPaths[5]} // subdirectory, symlinked start
+	for _, op := range ops {
+		for _, path := range paths {
+			t.Run(op.name+" / "+path.name, func(t *testing.T) {
+				f := newSelectionFixture(t)
+				requireSymlinks(t, f.base)
+				start, args := path.locate(t, f)
+				before := snapshotStateFile(t, batchStatePath(f.project))
+				openParent, err := canonicalDirectory(filepath.Join(f.project, "nested"))
+				if err != nil {
+					t.Fatalf("resolve the parent of the start directory: %v", err)
+				}
+				heldIdentity := directoryIdentity(t, f.deep)
+				moved := filepath.Join(f.base, "held-start")
+				attempt := withSelectionSwap(t, func(parent *os.Root, name string) bool {
+					return parent == nil && name == openParent
+				}, func(swap *stateFixtureSwap) error {
+					if linked, err := swap.move(f.deep, moved); !linked {
+						return err
+					}
+					return os.Symlink(moved, f.deep)
+				})
+				code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) {
+					return op.run(t, start, args)
+				})
+				if !attempt.requirePerformed(t, contract, func() {
+					op.verify(t, contract, f, before, start, args, code, out, diagnostics)
+				}) {
+					return
+				}
+				op.verify(t, contract, f, before, start, args, code, out, diagnostics)
+				requireSameDirectory(t, contract+"; "+op.name+" lost the directory discovery held", moved, heldIdentity)
+			})
+		}
+	}
+}
+
 // TestDiscoverySelectsNearestProject is the nearer-candidate control of the
 // discovery: a project nested in another one is the project selected from
 // inside it, and the outer project is left alone.
@@ -620,6 +667,47 @@ func TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure(t *testing.T) {
 	before.requireUnchanged(t, contract)
 	unlockSearchOnly(t, locked)
 	requireOnlyStateFile(t, locked)
+}
+
+// TestSearchOnlyAncestorRejectsALinkedBoundary keeps the no-follow rule of
+// the boundary entry where the entry is observed by path: a search-only
+// ancestor whose .mandala entry is a link to a directory is an invalid
+// nearest boundary, as it is in a readable directory, and the project the
+// link leads to is neither selected nor changed.
+func TestSearchOnlyAncestorRejectsALinkedBoundary(t *testing.T) {
+	const contract = "discovery followed a linked .mandala entry of a search-only ancestor"
+	requireSearchOnly(t, t.TempDir())
+	requireSymlinks(t, t.TempDir())
+	base := t.TempDir()
+	locked, err := canonicalDirectory(newReproProject(t, filepath.Join(base, "locked"), "goal A", "alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := filepath.Join(locked, "start")
+	if err := os.Mkdir(start, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The linked boundary leads to a directory that holds a state file of
+	// its own, so that following the link would find a valid boundary.
+	elsewhere := newReproProject(t, filepath.Join(base, "elsewhere"), "goal B", "beta")
+	aside := filepath.Join(locked, ".mandala-own")
+	if err := os.Rename(filepath.Join(locked, ".mandala"), aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, ".mandala"), filepath.Join(locked, ".mandala")); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotStateFile(t, filepath.Join(aside, "state.json"))
+	foreignBefore := snapshotStateFile(t, batchStatePath(elsewhere))
+	requireSearchOnly(t, locked)
+	want := "mandala: E_STATE_INVALID: \"" + filepath.Join(locked, ".mandala") + "\" is not a regular directory\n"
+	for _, op := range []selectionOp{selectionOps[0], selectionOps[3]} {
+		code, out, diagnostics := op.run(t, start, nil)
+		requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
+	}
+	unlockSearchOnly(t, locked)
+	before.requireUnchanged(t, contract)
+	foreignBefore.requireUnchanged(t, contract+"; the linked project was changed")
 }
 
 // A search-only directory that holds a valid boundary needs an operational
@@ -845,27 +933,39 @@ func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
 		requireDirEntries(t, contract, locked, nil)
 	})
 
-	t.Run("invalid boundary", func(t *testing.T) {
-		base := t.TempDir()
-		locked := filepath.Join(base, "locked")
-		if err := os.Mkdir(locked, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(locked, ".mandala"), []byte("not a directory\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		requireSearchOnly(t, locked)
-		resolved, err := canonicalDirectory(locked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "mandala: E_STATE_INVALID: \"" + filepath.Join(resolved, ".mandala") + "\" is not a regular directory\n"
-		for _, op := range []selectionOp{status, add, clean} {
-			code, out, diagnostics := op.run(t, base, []string{"--project", "locked"})
-			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
-		}
-		requireLoadOpenFailure(t, contract, locked)
-	})
+	// The entry is observed without following it: a link to a directory
+	// is an invalid boundary, as the rooted observation of a readable
+	// directory reports it, not a valid boundary behind an open failure.
+	for _, variant := range []string{"regular file", "symbolic link to a directory"} {
+		t.Run("invalid boundary / "+variant, func(t *testing.T) {
+			base := t.TempDir()
+			locked := filepath.Join(base, "locked")
+			if err := os.Mkdir(locked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if variant == "regular file" {
+				if err := os.WriteFile(filepath.Join(locked, ".mandala"), []byte("not a directory\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				requireSymlinks(t, base)
+				if err := os.Symlink(filepath.Join(base, "elsewhere"), filepath.Join(locked, ".mandala")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireSearchOnly(t, locked)
+			resolved, err := canonicalDirectory(locked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "mandala: E_STATE_INVALID: \"" + filepath.Join(resolved, ".mandala") + "\" is not a regular directory\n"
+			for _, op := range []selectionOp{status, add, clean} {
+				code, out, diagnostics := op.run(t, base, []string{"--project", "locked"})
+				requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
+			}
+			requireLoadOpenFailure(t, contract, locked)
+		})
+	}
 
 	t.Run("valid boundary", func(t *testing.T) {
 		base := t.TempDir()

@@ -40,14 +40,20 @@ type handleLedger struct {
 	observations []handleObservation
 }
 
-// withHandleLedger installs the ledger around the selection seam and the
-// observation helper for one test, and restores both afterwards. It is
+// withHandleLedger installs the ledger around the selection seam and the two
+// observation helpers for one test, and restores them afterwards. It is
 // installed after the other seams a test uses, so that it records what the
 // command receives from them.
 func withHandleLedger(t *testing.T) *handleLedger {
 	t.Helper()
 	ledger := &handleLedger{}
-	opener, observer := openSelectionRoot, observeDirectory
+	opener, observer, entryObserver := openSelectionRoot, observeDirectory, observeEntry
+	record := func(path string, observation *directoryObservation, err error) (*directoryObservation, error) {
+		if err == nil {
+			ledger.observations = append(ledger.observations, handleObservation{path: path, observation: observation})
+		}
+		return observation, err
+	}
 	openSelectionRoot = func(parent *os.Root, name string) (*os.Root, error) {
 		root, err := opener(parent, name)
 		if err == nil {
@@ -57,14 +63,16 @@ func withHandleLedger(t *testing.T) *handleLedger {
 	}
 	observeDirectory = func(path string) (*directoryObservation, error) {
 		observation, err := observer(path)
-		if err == nil {
-			ledger.observations = append(ledger.observations, handleObservation{path: path, observation: observation})
-		}
-		return observation, err
+		return record(path, observation, err)
+	}
+	observeEntry = func(path string) (*directoryObservation, error) {
+		observation, err := entryObserver(path)
+		return record(path, observation, err)
 	}
 	t.Cleanup(func() {
 		openSelectionRoot = opener
 		observeDirectory = observer
+		observeEntry = entryObserver
 	})
 	return ledger
 }

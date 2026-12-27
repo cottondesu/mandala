@@ -150,7 +150,11 @@ func unconfirmedProject(err error) error {
 }
 
 // gitProbeFailure reports a Git probe failure under its stage. A probe whose
-// answer was discarded says so, naming the cause.
+// answer was discarded says so, naming the cause. Both are classified E_IO,
+// like every other failure of the Git phase: the diagnostic keeps the shape
+// and the exit code 2 of that phase, and the Git phase changes nothing when
+// it fails. A changed boundary that the selection or the state operations
+// detect is reported as E_STATE_INVALID instead.
 func gitProbeFailure(stage string, err error) error {
 	if cause := unconfirmedProject(err); cause != nil {
 		return gitExcludeFailure("%s: the project directory could not be confirmed: %v", stage, cause)
@@ -411,14 +415,24 @@ func (marker gitMarker) confirmed(common os.FileInfo) bool {
 		}
 	}
 	holder := marker.chain[len(marker.chain)-1]
-	return observedDirectoryIs(filepath.Join(holder.path, ".git"), common)
+	return observedEntryIs(filepath.Join(holder.path, ".git"), common)
 }
 
 // observedDirectoryIs reports whether the directory at path is, right now, a
 // plain directory with the given identity. The observation is eager and is
 // released before returning.
 func observedDirectoryIs(path string, identity os.FileInfo) bool {
-	observation, err := observeDirectory(path)
+	return observedIs(path, identity, observeDirectory)
+}
+
+// observedEntryIs is observedDirectoryIs for an entry that must itself be a
+// plain directory, without following a link at the final element.
+func observedEntryIs(path string, identity os.FileInfo) bool {
+	return observedIs(path, identity, observeEntry)
+}
+
+func observedIs(path string, identity os.FileInfo, observe func(string) (*directoryObservation, error)) bool {
+	observation, err := observe(path)
 	if err != nil {
 		return false
 	}
