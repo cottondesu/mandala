@@ -268,3 +268,79 @@ func requireNoInitPublication(t *testing.T, root string) {
 		t.Fatalf("init left directory entries %v, err = %v", entries, err)
 	}
 }
+
+// TestInitRefusesStateDirectoryAppearingDuringInitialization pins the
+// contention outcome of init: when ".mandala" appears below the selected
+// project after the observation that scheduled its creation, init neither
+// attaches to that directory nor publishes state into it. The command exits 2
+// with empty stdout and the fixed E_STATE_INVALID message, the competing entry
+// is left as it was found, and the ignore rule written by the Git phase that
+// already completed stays in place.
+func TestInitRefusesStateDirectoryAppearingDuringInitialization(t *testing.T) {
+	requireGit(t)
+	const contract = "init attached to a state directory it did not create"
+	for _, test := range []struct {
+		name    string
+		prepare func(t *testing.T, dir string)
+		entries []string
+	}{
+		{name: "holding a foreign state", prepare: writeContendedState, entries: []string{"state.json"}},
+		{name: "empty", prepare: func(*testing.T, string) {}, entries: nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := initFixtureRepository(t, nil)
+			before := readFixtureExclude(t, root)
+			dir := filepath.Join(root, ".mandala")
+			var contended *stateFileSnapshot
+			fired := false
+			original := gitExcludeAfterProbe
+			gitExcludeAfterProbe = func() {
+				fired = true
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Errorf("%s: create the contending directory: %v", contract, err)
+					return
+				}
+				test.prepare(t, dir)
+				if test.entries != nil {
+					snapshot := snapshotStateFile(t, filepath.Join(dir, "state.json"))
+					contended = &snapshot
+				}
+			}
+			t.Cleanup(func() { gitExcludeAfterProbe = original })
+
+			code, out, diagnostics := runTestCommand(root, "init", "contended goal")
+			if !fired {
+				t.Fatalf("%s: init did not complete its Git phase: exit %d, stderr %q", contract, code, diagnostics)
+			}
+			requireStateRefusal(t, contract, code, out, diagnostics,
+				"mandala: E_STATE_INVALID: project state directory appeared during initialization\n")
+			requireDirEntries(t, contract, dir, test.entries)
+			requireNoStateTempFiles(t, contract, dir)
+			if contended != nil {
+				contended.requireUnchanged(t, contract)
+			}
+			// The Git phase had completed: its ignore rule stays.
+			rule := []byte(gitExcludeRule + "\n")
+			content, err := os.ReadFile(fixtureExcludePath(t, root))
+			switch {
+			case err == nil && !before.present && bytes.Equal(content, rule),
+				err == nil && before.present && bytes.HasPrefix(content, before.content) && bytes.HasSuffix(content, rule):
+			default:
+				t.Errorf("%s: ignore rule of the completed Git phase = %q, err = %v; before: present=%t content=%q",
+					contract, content, err, before.present, before.content)
+			}
+		})
+	}
+}
+
+// writeContendedState gives the contending directory a state file with known
+// content, so that a publication into it would be visible as an exact byte
+// difference.
+func writeContendedState(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path, []byte("{\"contending\":\"writer\"}\n"), 0600); err != nil {
+		t.Fatalf("%s: write the contending state %s: %v", "init contention", path, err)
+	}
+	fixStateMtime(t, path, rebindFixed)
+}

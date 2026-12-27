@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -543,4 +544,133 @@ func relativeToResolved(root string, path string) string {
 		return path
 	}
 	return relative
+}
+
+// TestInitDiscardsGitAnswerWhenProjectPathChangesDuringProbe protects the
+// guard in front of every Git probe whose answer decides project policy: the
+// answer is consumed only when the project directory was observed as the
+// selected directory immediately before and after the probe. When the project
+// directory moves and another directory takes its name while Git runs, init
+// discards the answer and stops the Git phase. Before the rule was appended
+// nothing is written at all; after it was appended the rule is rolled back
+// through the handles retained before the move. Either way no state is
+// published into either directory.
+func TestInitDiscardsGitAnswerWhenProjectPathChangesDuringProbe(t *testing.T) {
+	requireGit(t)
+	const contract = "init consumed a Git answer about a directory other than the selected project"
+	const prefix = "mandala: E_IO: could not establish repository-local ignore for .mandala: "
+	const unconfirmed = "the project directory could not be confirmed: project directory changed while opening\n"
+	const rolledBack = "verify repository-local ignore: project directory changed while opening\n"
+	for _, test := range []struct {
+		name     string
+		exclude  []byte // content written to info/exclude before init; nil = keep the template file
+		probe    func(args []string) bool
+		nth      int    // invocation of the probe that moves the project
+		want     string // stderr when the project moved
+		appended bool   // the ignore rule had been appended when the project moved
+	}{
+		{name: "work tree probe", probe: gitProbeArgs("rev-parse", "--is-inside-work-tree"), nth: 1,
+			want: prefix + "detect Git worktree: " + unconfirmed},
+		{name: "tracked state probe", probe: gitProbeArgs("ls-files"), nth: 1,
+			want: prefix + "check whether state is tracked: " + unconfirmed},
+		{name: "first ignore probe", probe: gitProbeArgs("check-ignore"), nth: 1,
+			want: prefix + "check existing ignore rules: " + unconfirmed},
+		{name: "repository path probe", probe: gitProbeArgs("rev-parse", "--path-format=absolute", "--absolute-git-dir"), nth: 1,
+			want: prefix + "resolve repository-local exclude: " + unconfirmed},
+		{name: "second ignore probe", probe: gitProbeArgs("check-ignore"), nth: 2, appended: true,
+			want: prefix + rolledBack},
+		{name: "second ignore probe below an existing exclude file", exclude: []byte("# fixture\nbuild/\n"), probe: gitProbeArgs("check-ignore"), nth: 2, appended: true,
+			want: prefix + rolledBack},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := initFixtureRepository(t, nil)
+			before := readFixtureExclude(t, root)
+			if test.exclude != nil {
+				if err := os.MkdirAll(filepath.Dir(before.path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(before.path, test.exclude, 0600); err != nil {
+					t.Fatal(err)
+				}
+				before = readFixtureExclude(t, root)
+			}
+			base := filepath.Dir(root)
+			moved := filepath.Join(base, "moved-project")
+			decoy := filepath.Join(base, "decoy-project")
+			if err := os.Mkdir(decoy, 0700); err != nil {
+				t.Fatal(err)
+			}
+
+			// The Git answer is collected while the project directory has
+			// already moved: Git itself then runs in the empty directory that
+			// took the project's name, and its answer must be dropped.
+			var swap stateFixtureSwap
+			var swapErr error
+			seen := 0
+			original := runGit
+			runGit = func(gitPath, directory string, args ...string) (gitCommandResult, error) {
+				if test.probe(args) {
+					seen++
+					if seen == test.nth {
+						if aside, err := swap.move(root, moved); aside {
+							swapErr = swap.replace(decoy, root)
+						} else {
+							swapErr = err
+						}
+					}
+				}
+				return original(gitPath, directory, args...)
+			}
+			t.Cleanup(func() { runGit = original })
+
+			code, out, diagnostics := runTestCommand(root, "init", "guard fixture")
+			if seen < test.nth {
+				t.Fatalf("%s: Git probe ran %d time(s), want the project moved at probe %d; exit %d, stderr %q",
+					contract, seen, test.nth, code, diagnostics)
+			}
+			swap.requireSwapSucceeded(t, contract, swapErr, func() {
+				// The move was refused: nothing was swapped and init ran on
+				// the project directory it had selected.
+				if code != 0 || out != "" || diagnostics != "" {
+					t.Errorf("%s: init on the unmoved project: exit %d, stdout %q, stderr %q", contract, code, out, diagnostics)
+				}
+				requireStateExists(t, root)
+				requireExcludeRuleAppended(t, root, before)
+			})
+			if swap.refusal != nil {
+				return
+			}
+			if seen != test.nth {
+				t.Fatalf("%s: %d Git probes ran after the project had moved at probe %d; the Git phase did not stop",
+					contract, seen, test.nth)
+			}
+
+			requireStateRefusal(t, contract, code, out, diagnostics, test.want)
+			// Nothing was published into the directory that took the
+			// project's name, nor into the project that moved away.
+			requireAbsent(t, contract, filepath.Join(root, ".mandala"))
+			requireAbsent(t, contract, filepath.Join(moved, ".mandala"))
+			// The exclude file of the repository that moved away is exactly
+			// what it was before init, whether or not the rule had been
+			// appended meanwhile.
+			after, err := os.ReadFile(filepath.Join(moved, ".git", "info", "exclude"))
+			switch {
+			case err == nil && before.present && bytes.Equal(after, before.content):
+				t.Logf("%s: exclude file restored to its %d original byte(s)", contract, len(before.content))
+			case errors.Is(err, os.ErrNotExist) && !before.present:
+				t.Logf("%s: exclude file created by init was removed again", contract)
+			default:
+				t.Errorf("%s: exclude file of the moved project = %q, err = %v; want present=%t with %q",
+					contract, after, err, before.present, before.content)
+			}
+		})
+	}
+}
+
+// gitProbeArgs recognizes a Git probe by the leading arguments of its
+// command line, as "git -C <project> <args...>" receives them.
+func gitProbeArgs(prefix ...string) func(args []string) bool {
+	return func(args []string) bool {
+		return len(args) >= len(prefix) && slices.Equal(args[:len(prefix)], prefix)
+	}
 }
