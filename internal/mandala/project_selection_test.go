@@ -641,6 +641,7 @@ func TestDiscoveryCrossesSearchOnlyAncestor(t *testing.T) {
 			add.verify(t, contract, f, before, from, nil, code, out, diagnostics)
 		})
 	}
+	workingDirectorySearchOnlyAncestor(t)
 }
 
 // TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure pins that a directory
@@ -990,6 +991,7 @@ func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
 		unlockSearchOnly(t, locked)
 		requireOnlyStateFile(t, locked)
 	})
+	workingDirectorySearchOnlyExactTarget(t)
 }
 
 // requireLoadOpenFailure pins that Load, which needs an operational root,

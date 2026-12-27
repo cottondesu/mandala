@@ -171,6 +171,9 @@ func TestProjectHandleDescriptorCheck(t *testing.T) {
 	}
 	leaked := "is newly open: a handle was not closed"
 
+	t.Run("a working directory start refused before the first open leaves no descriptor", func(t *testing.T) {
+		workingDirectoryStartRefusal(t, before)
+	})
 	t.Run("a descriptor left open is reported, then cleared by closing", func(t *testing.T) {
 		held, err := os.Open(fixture("held"))
 		if err != nil {

@@ -574,6 +574,7 @@ func TestBatchInputErrorsPrecedeProjectResolution(t *testing.T) {
 	if code != 2 || out != "" || !strings.Contains(diagnostics, "E_LIMIT") || strings.Contains(diagnostics, "E_NO_PROJECT") {
 		t.Fatalf("oversized input without project: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
+	workingDirectoryBatchInputPrecedence(t)
 }
 
 // TestBatchStdinSizeLimitCLI pins the input byte limit on the stdin path at

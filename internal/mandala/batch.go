@@ -163,7 +163,8 @@ func diffStates(before, after State) []CellChange {
 // executeBatch is the CLI adapter for the batch command. It owns flag
 // parsing, bounded input reading, project resolution, state load and save,
 // and result rendering. Output is returned buffered until those stages succeed.
-func executeBatch(args []string, start, project string, stdin io.Reader) (string, int, error) {
+// The batch input is read and validated before the project is resolved.
+func executeBatch(args []string, start projectStart, project string, stdin io.Reader) (string, int, error) {
 	flags := flag.NewFlagSet("batch", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var file string
@@ -190,7 +191,7 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 	if file == "" {
 		return "", 0, problem("E_USAGE", "batch requires --file")
 	}
-	data, err := readBatchInput(file, start, stdin)
+	data, err := readBatchInput(file, start.path, stdin)
 	if err != nil {
 		return "", 0, err
 	}
@@ -201,7 +202,7 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 	if err != nil {
 		return "", 0, err
 	}
-	p, err := selectProject(start, project)
+	p, err := selectProjectAt(start, project)
 	if err != nil {
 		return "", 0, err
 	}

@@ -9,19 +9,36 @@ import (
 	"path/filepath"
 )
 
-// selectProject selects the project a command operates on and returns it with
-// both of its handles held: the project directory, verified against an eager
-// observation of its path, and the state directory inside it, verified
-// against the rooted observation of its .mandala entry. An explicit override
-// is the exact project; otherwise the nearest project is found from start
-// upward. The caller is the single owner of the result and releases it with
-// Close. On error nothing is retained.
+// projectStart is the directory a command is started in, as its entry point
+// names it. processCWD reports that path is the working directory of the
+// process itself, as it is when the command line is run, and not a directory
+// that a caller supplied by name. Only then is the identity of the start
+// directory bound before its first observation; see validatedProjectIdentity.
+type projectStart struct {
+	path       string
+	processCWD bool
+}
+
+// selectProject selects the project for a start directory supplied by name,
+// which never is bound to the working directory of the process.
 func selectProject(start, override string) (*project, error) {
+	return selectProjectAt(projectStart{path: start}, override)
+}
+
+// selectProjectAt selects the project a command operates on and returns it
+// with both of its handles held: the project directory, verified against an
+// eager observation of its path, and the state directory inside it, verified
+// against the rooted observation of its .mandala entry. An explicit override
+// is the exact project; otherwise the nearest project is found from the start
+// directory upward, and a start directory that is the working directory of
+// the process is bound to that first. The caller is the single owner of the
+// result and releases it with Close. On error nothing is retained.
+func selectProjectAt(start projectStart, override string) (*project, error) {
 	if override == "" {
-		p, err := selectDiscoveredProject(start)
+		p, err := selectDiscoveredProject(start.path, start.processCWD)
 		return p, selectionFailure(err)
 	}
-	p, err := selectExactProject(projectPath(start, override))
+	p, err := selectExactProject(projectPath(start.path, override))
 	if isProblem(err, "E_NO_PROJECT") {
 		return nil, problem("E_NO_PROJECT", "no .mandala project found")
 	}
@@ -43,7 +60,14 @@ func projectPath(start, override string) string {
 // A directory that can only be searched yields its presence decision by
 // observation alone.
 func selectExactProject(path string) (*project, error) {
-	p, err := selectCandidateProject(path)
+	return selectExactProjectAt(path, false)
+}
+
+// selectExactProjectAt is selectExactProject for a path that optionally is
+// the working directory of the process, in which case it is bound to that
+// before its first observation.
+func selectExactProjectAt(path string, bindCWD bool) (*project, error) {
+	p, err := selectCandidateProjectAt(path, bindCWD)
 	if err != nil {
 		return nil, selectionFailure(presenceOfUnopenable(err))
 	}
@@ -55,23 +79,29 @@ func selectExactProject(path string) (*project, error) {
 }
 
 // selectCandidateProject acquires the exact directory that path names as a
+// project root, without its state directory, for a path that never is bound
+// to the working directory of the process.
+func selectCandidateProject(path string) (*project, error) {
+	return selectCandidateProjectAt(path, false)
+}
+
+// selectCandidateProjectAt acquires the exact directory that path names as a
 // project root, without its state directory: the command with an exact
 // target decides what a .mandala entry means. The path is validated and
-// resolved first; the result of that is a path only. The directory is then
-// observed eagerly, opened through the selection seam, and the root is
-// returned only when it has the observed identity.
+// resolved first; the result of that is a path and the identity of the
+// directory found there. The directory is then observed eagerly, compared
+// with that identity when one was established for the path, opened through
+// the selection seam, and the root is returned only when it has the observed
+// identity.
 //
 // A directory that cannot be opened for a permission reason can only be
 // searched. No root is taken for it: the error is an *unopenableCandidate
 // that keeps the ordinary open failure, and the caller either needs a root
 // and reports that failure, or decides about the boundary by observation
-// alone with presenceOfUnopenable.
-func selectCandidateProject(path string) (*project, error) {
-	root, err := canonicalDirectory(path)
-	if err != nil {
-		return nil, err
-	}
-	proj, observation, openErr := openObservedDirectory(root, "open project directory", "inspect project directory")
+// alone with presenceOfUnopenable. That decision comes only after the
+// observation matched the established identity.
+func selectCandidateProjectAt(path string, bindCWD bool) (*project, error) {
+	root, proj, observation, openErr := openInitialDirectory(path, bindCWD)
 	if observation != nil {
 		observation.close()
 		return nil, &unopenableCandidate{path: root, err: openErr}
@@ -127,13 +157,10 @@ func presenceOfUnopenable(err error) error {
 // search advances only past an ordinary absence: an invalid .mandala entry,
 // a directory that changed under the walk, or a boundary whose state
 // directory cannot be acquired ends the search, and no farther project is
-// used instead.
-func selectDiscoveredProject(start string) (*project, error) {
-	path, err := canonicalDirectory(start)
-	if err != nil {
-		return nil, err
-	}
-	level, err := holdSearchLevel(path)
+// used instead. When bindCWD reports that start is the working directory of
+// the process, the first directory is bound to that before it is observed.
+func selectDiscoveredProject(start string, bindCWD bool) (*project, error) {
+	level, err := holdSearchLevel(start, bindCWD)
 	if err != nil {
 		return nil, err
 	}
@@ -166,29 +193,66 @@ func selectDiscoveredProject(start string) (*project, error) {
 }
 
 func canonicalDirectory(path string) (string, error) {
+	root, _, err := resolveProjectDirectory(path)
+	return root, err
+}
+
+// resolveProjectDirectory validates path and resolves it to the canonical
+// spelling of the directory it names, following links everywhere in the path
+// as the selection follows them, and returns the identity of the directory
+// found there as the type check observed it. The result is a path and an
+// observation only: it does not establish that a later use of the path
+// reaches the same directory.
+func resolveProjectDirectory(path string) (string, os.FileInfo, error) {
 	root, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("resolve project path: %w", err)
+		return "", nil, fmt.Errorf("resolve project path: %w", err)
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return "", fmt.Errorf("resolve project path: %w", err)
+		return "", nil, fmt.Errorf("resolve project path: %w", err)
 	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return "", fmt.Errorf("inspect project path: %w", err)
+		return "", nil, fmt.Errorf("inspect project path: %w", err)
 	}
 	if !info.IsDir() {
-		return "", problem("E_USAGE", "project path %q is not a directory", path)
+		return "", nil, problem("E_USAGE", "project path %q is not a directory", path)
 	}
-	return root, nil
+	return root, info, nil
+}
+
+// openInitialDirectory acquires the first directory a selection starts from:
+// the path is resolved, the identity established for it by
+// validatedProjectIdentity is expected of the eager observation, and the
+// directory is opened as openObservedDirectory describes. The canonical
+// spelling of the path is returned with the root, or with the observation
+// when the directory can only be searched, so that the caller holds the name
+// of the directory that was resolved, not the name it was given.
+func openInitialDirectory(path string, bindCWD bool) (string, *os.Root, *directoryObservation, error) {
+	root, validated, err := resolveProjectDirectory(path)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	expected, err := validatedProjectIdentity(validated, bindCWD)
+	if err != nil {
+		return "", nil, nil, selectionFailure(err)
+	}
+	proj, observation, openErr := openObservedDirectory(root, "open project directory", "inspect project directory", expected)
+	return root, proj, observation, openErr
 }
 
 // Clean removes the state of the project that start, or the exact override,
 // names. A project without a .mandala entry is nothing to clean and a
 // success. Everything else goes through the selected project.
 func Clean(start, override string) error {
-	p, err := selectExactProject(projectPath(start, override))
+	return cleanAtPath(start, false, override)
+}
+
+// cleanAtPath is Clean for a start directory that optionally is the working
+// directory of the process; an override always is a path supplied by name.
+func cleanAtPath(start string, bindCWD bool, override string) error {
+	p, err := selectExactProjectAt(projectPath(start, override), override == "" && bindCWD)
 	if isProblem(err, "E_NO_PROJECT") {
 		return nil
 	}
@@ -208,6 +272,13 @@ func Clean(start, override string) error {
 // has already been removed through the held state directory, the removal of
 // the .mandala entry from the project is refused, and the command refuses
 // the same way.
+//
+// The last removal is by the name .mandala through the held project
+// directory and is not recursive: it removes an empty directory and unlinks
+// a file or a link, and the operating system refuses a directory that is not
+// empty. The comparison before it is an observation at one moment, not a
+// lock, so the entry that occupies the name at the moment of the removal is
+// the one removed. Nothing below the project directory is touched otherwise.
 func (p *project) clean() error {
 	_, err := p.dir.Lstat("state.json")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -354,19 +425,26 @@ var openSelectionRoot = func(parent *os.Root, name string) (*os.Root, error) {
 }
 
 // openObservedDirectory observes path eagerly and opens it as an operational
-// root through the selection seam. The root is returned only when it has the
-// observed identity. When path cannot be opened for a permission reason it
-// can only be searched: nothing is opened, the observation is returned
-// together with the open error, and the caller decides what that means. Any
-// other failure is reported under openStage when the open failed and under
-// inspectStage when an observation did; an empty stage leaves the error as
-// it is.
-func openObservedDirectory(path, openStage, inspectStage string) (*os.Root, *directoryObservation, error) {
+// root through the selection seam. When expected is not nil it is an
+// identity established for the directory before this observation, and the
+// observation must have it: a directory that is not the expected one is a
+// change, refused before anything is opened. The root is returned only when
+// it has the observed identity. When path cannot be opened for a permission
+// reason it can only be searched: nothing is opened, the observation is
+// returned together with the open error, and the caller decides what that
+// means. Any other failure is reported under openStage when the open failed
+// and under inspectStage when an observation did; an empty stage leaves the
+// error as it is.
+func openObservedDirectory(path, openStage, inspectStage string, expected os.FileInfo) (*os.Root, *directoryObservation, error) {
 	observation, err := observeDirectory(path)
 	if err != nil {
 		return nil, nil, stageFailure(inspectStage, err)
 	}
 	if !isPlainDirectory(observation.info) {
+		observation.close()
+		return nil, nil, errSelectionChanged
+	}
+	if expected != nil && !os.SameFile(observation.info, expected) {
 		observation.close()
 		return nil, nil, errSelectionChanged
 	}
@@ -410,17 +488,23 @@ type searchLevel struct {
 	borrowed bool // root belongs to the caller and is not released
 }
 
-// holdSearchLevel takes hold of the directory at path for a search.
-func holdSearchLevel(path string) (*searchLevel, error) {
-	level := &searchLevel{path: path}
-	root, observation, err := openObservedDirectory(path, "open project directory", "inspect project directory")
+// holdSearchLevel takes hold of the directory at path for a search. The
+// level holds the canonical spelling of the path under which the directory
+// was acquired.
+func holdSearchLevel(path string, bindCWD bool) (*searchLevel, error) {
+	canonical, root, observation, err := openInitialDirectory(path, bindCWD)
+	level := &searchLevel{path: canonical}
 	switch {
 	case root != nil:
 		level.root = root
 	case observation != nil:
+		// A directory that can only be searched is held by its observation;
+		// the open failure is reported when a boundary is found in it.
 		level.observed = observation
+	case err != nil:
+		return nil, selectionFailure(err)
 	default:
-		return nil, err
+		return nil, errSelectionChanged
 	}
 	return level, nil
 }
@@ -470,7 +554,7 @@ func (l *searchLevel) parent(openStage, inspectStage string) (*searchLevel, erro
 	if err != nil {
 		return nil, stageFailure(inspectStage, err)
 	}
-	root, observation, err := openObservedDirectory(parentPath, openStage, inspectStage)
+	root, observation, err := openObservedDirectory(parentPath, openStage, inspectStage, nil)
 	if err == nil {
 		entry, err := root.Lstat(base)
 		if err != nil {

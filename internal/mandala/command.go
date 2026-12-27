@@ -20,7 +20,28 @@ func Run(args []string, start string, stdout, stderr io.Writer) int {
 	return run(args, start, os.Stdin, stdout, stderr, currentModuleVersion())
 }
 
+// RunCurrentDirectory is Run for the working directory of the process. That
+// directory is the only start the process can observe without a pathname, so
+// the selection binds the project it establishes to it before anything is
+// opened (see validatedProjectIdentity). A start passed by name, as Run and
+// run receive it, is not bound: a caller that names a directory is
+// responsible for the name.
+func RunCurrentDirectory(args []string, stdout, stderr io.Writer) int {
+	start, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(stderr, "mandala: E_IO: get working directory: %v\n", err)
+		return 2
+	}
+	return runWithProjectStart(args, projectStart{path: start, processCWD: true}, os.Stdin, stdout, stderr, currentModuleVersion())
+}
+
 func run(args []string, start string, stdin io.Reader, stdout, stderr io.Writer, moduleVersion string) int {
+	return runWithProjectStart(args, projectStart{path: start}, stdin, stdout, stderr, moduleVersion)
+}
+
+// runWithProjectStart is run for a start that may be the working directory
+// of the process.
+func runWithProjectStart(args []string, start projectStart, stdin io.Reader, stdout, stderr io.Writer, moduleVersion string) int {
 	rootFlags := flag.NewFlagSet("mandala", flag.ContinueOnError)
 	rootFlags.SetOutput(io.Discard)
 	project := rootFlags.String("project", "", "project root directory")
@@ -61,7 +82,7 @@ func run(args []string, start string, stdin io.Reader, stdout, stderr io.Writer,
 	return writeResult(stdout, stderr, output, code)
 }
 
-func execute(name string, args []string, start, project string, stdin io.Reader, stderr io.Writer) (string, int, error) {
+func execute(name string, args []string, start projectStart, project string, stdin io.Reader, stderr io.Writer) (string, int, error) {
 	switch name {
 	case "init", "add", "mark", "done", "status", "gaps", "show", "clean", "batch":
 	default:
@@ -104,19 +125,21 @@ func execute(name string, args []string, start, project string, stdin io.Reader,
 		if err != nil {
 			return "", 0, problem("E_USAGE", "%v", err)
 		}
-		root := start
+		root := start.path
 		if project != "" {
 			root = project
 			if !filepath.IsAbs(root) {
-				root = filepath.Join(start, root)
+				root = filepath.Join(start.path, root)
 			}
 		}
-		return initCommand(root, s, stderr)
+		// The start is bound to the working directory of the process only
+		// while no --project names another directory.
+		return initCommandAt(root, project == "" && start.processCWD, s, stderr)
 	}
 	if name == "clean" {
-		return "", 0, Clean(start, project)
+		return "", 0, cleanAtPath(start.path, start.processCWD, project)
 	}
-	p, err := selectProject(start, project)
+	p, err := selectProjectAt(start, project)
 	if err != nil {
 		return "", 0, err
 	}

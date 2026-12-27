@@ -347,6 +347,14 @@ func requireMovedStateUnchanged(t *testing.T, contract string, before stateFileS
 	moved.requireUnchanged(t, contract)
 }
 
+// handleOutcomeCase is one selection outcome: the command a case runs, how
+// its result is verified and the least number of roots and observations it
+// must record. The platform start files add their cases to the same table.
+type handleOutcomeCase struct {
+	name  string
+	build func(t *testing.T, f selectionFixture) handleCase
+}
+
 // TestProjectHandlesReleasedAfterEverySelectionOutcome runs one command per
 // outcome of selection and requires every root and observation it acquired
 // to be released: on success, on ordinary absence, through a search-only
@@ -356,10 +364,7 @@ func requireMovedStateUnchanged(t *testing.T, contract string, before stateFileS
 func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 	const contract = "the selection kept a handle open"
 	const noProject = "mandala: E_NO_PROJECT: no .mandala project found\n"
-	cases := []struct {
-		name  string
-		build func(t *testing.T, f selectionFixture) handleCase
-	}{
+	cases := []handleOutcomeCase{
 		{"status selects the project", func(_ *testing.T, f selectionFixture) handleCase {
 			return handleCase{
 				run:             func() handleResult { return handleCLI(f.project, "status", "--json") },
@@ -663,6 +668,7 @@ func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 			}
 		}},
 	}
+	cases = append(cases, startRefusalHandleCases()...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSelectionFixture(t)

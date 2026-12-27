@@ -294,8 +294,14 @@ func decideUnverifiedGitLayout(commonDirectory string) (gitExcludeNotice, error)
 // stream of this single notice on a successful command (v0.5.2 R4,
 // Decision 5), and the notice is best-effort: see writeInitNotice.
 func initCommand(root string, state State, stderr io.Writer) (string, int, error) {
+	return initCommandAt(root, false, state, stderr)
+}
+
+// initCommandAt is initCommand for a root that may be the working directory
+// of the process; see initProjectNoticingAt.
+func initCommandAt(root string, bindCWD bool, state State, stderr io.Writer) (string, int, error) {
 	var notice gitExcludeNotice
-	if err := initProjectNoticing(root, state, initHooks{}, &notice); err != nil {
+	if err := initProjectNoticingAt(root, bindCWD, state, initHooks{}, &notice); err != nil {
 		return "", 0, err
 	}
 	writeInitNotice(stderr, notice)

@@ -26,12 +26,21 @@ func initProject(root string, state State, hooks initHooks) error {
 
 // initProjectNoticing is initProject with the notice of the Git phase
 // handed to the command layer. The notice is published only after the state
-// is.
+// is. The root is a named path: see initProjectNoticingAt.
 func initProjectNoticing(root string, state State, hooks initHooks, notice *gitExcludeNotice) error {
+	return initProjectNoticingAt(root, false, state, hooks, notice)
+}
+
+// initProjectNoticingAt is initProjectNoticing for a root that may be the
+// working directory of the process (bindCWD). Only the first acquisition of
+// the project directory differs: before anything below it is inspected, the
+// directory the process works in must be the validated one. A disagreement
+// is refused here, before the ancestor walk, the Git phase and any state.
+func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHooks, notice *gitExcludeNotice) error {
 	if err := state.Validate(); err != nil {
 		return err
 	}
-	p, err := selectCandidateProject(root)
+	p, err := selectCandidateProjectAt(root, bindCWD)
 	if err != nil {
 		return selectionFailure(err)
 	}
