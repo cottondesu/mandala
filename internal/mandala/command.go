@@ -116,11 +116,7 @@ func execute(name string, args []string, start, project string, stdin io.Reader,
 	if name == "clean" {
 		return "", 0, Clean(start, project)
 	}
-	root, err := ProjectRoot(start, project)
-	if err != nil {
-		return "", 0, err
-	}
-	p, err := openProject(root)
+	p, err := selectProject(start, project)
 	if err != nil {
 		return "", 0, err
 	}

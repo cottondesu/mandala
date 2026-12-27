@@ -4,48 +4,165 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
 
-func ProjectRoot(start, override string) (string, error) {
-	root, err := findProject(start, override)
-	if err != nil {
-		return "", err
+// selectProject selects the project a command operates on and returns it with
+// both of its handles held: the project directory, verified against an eager
+// observation of its path, and the state directory inside it, verified
+// against the rooted observation of its .mandala entry. An explicit override
+// is the exact project; otherwise the nearest project is found from start
+// upward. The caller is the single owner of the result and releases it with
+// Close. On error nothing is retained.
+func selectProject(start, override string) (*project, error) {
+	if override == "" {
+		p, err := selectDiscoveredProject(start)
+		return p, selectionFailure(err)
 	}
-	return root, nil
+	p, err := selectExactProject(projectPath(start, override))
+	if isProblem(err, "E_NO_PROJECT") {
+		return nil, problem("E_NO_PROJECT", "no .mandala project found")
+	}
+	return p, err
 }
 
-func findProject(start, override string) (string, error) {
-	path := start
-	if override != "" {
-		path = override
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(start, path)
-		}
+// projectPath is the exact path an override names. A relative override is
+// resolved against the invocation directory start.
+func projectPath(start, override string) string {
+	path := override
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(start, path)
 	}
+	return path
+}
+
+// selectExactProject selects the project at the exact path, state directory
+// included, for the paths that name their target: an override, and clean.
+// A directory that can only be searched yields its presence decision by
+// observation alone.
+func selectExactProject(path string) (*project, error) {
+	p, err := selectCandidateProject(path)
+	if err != nil {
+		return nil, selectionFailure(presenceOfUnopenable(err))
+	}
+	if err := p.acquireStateDirectory(); err != nil {
+		p.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+// selectCandidateProject acquires the exact directory that path names as a
+// project root, without its state directory: the command with an exact
+// target decides what a .mandala entry means. The path is validated and
+// resolved first; the result of that is a path only. The directory is then
+// observed eagerly, opened through the selection seam, and the root is
+// returned only when it has the observed identity.
+//
+// A directory that cannot be opened for a permission reason can only be
+// searched. No root is taken for it: the error is an *unopenableCandidate
+// that keeps the ordinary open failure, and the caller either needs a root
+// and reports that failure, or decides about the boundary by observation
+// alone with presenceOfUnopenable.
+func selectCandidateProject(path string) (*project, error) {
 	root, err := canonicalDirectory(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	proj, observation, openErr := openObservedDirectory(root, "open project directory", "inspect project directory")
+	if observation != nil {
+		observation.close()
+		return nil, &unopenableCandidate{path: root, err: openErr}
+	}
+	if openErr != nil {
+		return nil, selectionFailure(openErr)
+	}
+	return &project{root: root, proj: proj}, nil
+}
+
+// unopenableCandidate reports a project directory that could not be opened as
+// a root for a permission reason, so that it can only be searched. Its text
+// is the ordinary open failure.
+type unopenableCandidate struct {
+	path string
+	err  error
+}
+
+func (c *unopenableCandidate) Error() string {
+	return "open project directory: " + c.err.Error()
+}
+
+func (c *unopenableCandidate) Unwrap() error { return c.err }
+
+// presenceOfUnopenable decides, for a candidate directory that can only be
+// searched, what its .mandala entry means, by observation alone: no entry is
+// an ordinary absence and an entry that is not a plain directory is an
+// invalid boundary. A valid boundary still needs an operational root, so the
+// open failure stands. Any other error is returned unchanged.
+func presenceOfUnopenable(err error) error {
+	var candidate *unopenableCandidate
+	if !errors.As(err, &candidate) {
+		return err
+	}
+	entry, observeErr := observeDirectory(filepath.Join(candidate.path, ".mandala"))
+	if observeErr != nil {
+		if errors.Is(observeErr, fs.ErrNotExist) {
+			return problem("E_NO_PROJECT", "project directory %q is missing", filepath.Join(candidate.path, ".mandala"))
+		}
+		return fmt.Errorf("inspect project directory: %w", observeErr)
+	}
+	entry.close()
+	if !isPlainDirectory(entry.info) {
+		return problem("E_STATE_INVALID", "%q is not a regular directory", filepath.Join(candidate.path, ".mandala"))
+	}
+	return candidate
+}
+
+// selectDiscoveredProject finds the nearest project at start or above it and
+// selects it, state directory included. Every directory of the way is held
+// while it is inspected and released when its checked parent takes over, so
+// the walk holds a bounded number of handles however deep the start is. The
+// search advances only past an ordinary absence: an invalid .mandala entry,
+// a directory that changed under the walk, or a boundary whose state
+// directory cannot be acquired ends the search, and no farther project is
+// used instead.
+func selectDiscoveredProject(start string) (*project, error) {
+	path, err := canonicalDirectory(start)
+	if err != nil {
+		return nil, err
+	}
+	level, err := holdSearchLevel(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { level.release() }()
 	for {
-		dir := filepath.Join(root, ".mandala")
-		info, err := os.Lstat(dir)
-		if err == nil {
-			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				return "", problem("E_STATE_INVALID", "%q is not a regular directory", dir)
+		entry, err := level.entry(".mandala")
+		switch {
+		case err == nil:
+			if !isPlainDirectory(entry) {
+				return nil, problem("E_STATE_INVALID", "%q is not a regular directory", filepath.Join(level.path, ".mandala"))
 			}
-			return root, nil
+			p, err := level.selectProject(entry)
+			if err != nil {
+				return nil, selectionFailure(err)
+			}
+			return p, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("inspect project directory: %w", err)
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("inspect project directory: %w", err)
+		if filepath.Dir(level.path) == level.path {
+			return nil, problem("E_NO_PROJECT", "no .mandala project found")
 		}
-		if override != "" || filepath.Dir(root) == root {
-			break
+		next, err := level.parent("open project directory", "inspect project directory")
+		if err != nil {
+			return nil, selectionFailure(err)
 		}
-		root = filepath.Dir(root)
+		level.release()
+		level = next
 	}
-	return "", problem("E_NO_PROJECT", "no .mandala project found")
 }
 
 func canonicalDirectory(path string) (string, error) {
@@ -67,25 +184,14 @@ func canonicalDirectory(path string) (string, error) {
 	return root, nil
 }
 
+// Clean removes the state of the project that start, or the exact override,
+// names. A project without a .mandala entry is nothing to clean and a
+// success. Everything else goes through the selected project.
 func Clean(start, override string) error {
-	path := start
-	if override != "" {
-		path = override
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(start, path)
-		}
-	}
-	root, err := canonicalDirectory(path)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(root, ".mandala")
-	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+	p, err := selectExactProject(projectPath(start, override))
+	if isProblem(err, "E_NO_PROJECT") {
 		return nil
-	} else if err != nil {
-		return fmt.Errorf("inspect project directory: %w", err)
 	}
-	p, err := openProject(root)
 	if err != nil {
 		return err
 	}
@@ -99,7 +205,7 @@ func Clean(start, override string) error {
 // from the project and the command refuses.
 func (p *project) clean() error {
 	_, err := p.dir.Lstat("state.json")
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
@@ -124,14 +230,295 @@ func (p *project) clean() error {
 		return fmt.Errorf("close project directory after cleanup: %w", closeErr)
 	}
 	if len(entries) == 0 {
-		current, err := p.proj.Lstat(".mandala")
-		opened, statErr := p.dir.Stat(".")
-		if err != nil || statErr != nil || !os.SameFile(current, opened) {
-			return problem("E_STATE_INVALID", "project directory changed during cleanup")
+		if err := p.confirmStateDirectory(); err != nil {
+			return err
 		}
 		if err := p.proj.Remove(".mandala"); err != nil {
 			return fmt.Errorf("remove empty project directory: %w", err)
 		}
 	}
 	return nil
+}
+
+// confirmStateDirectory checks that the .mandala entry of the held project
+// directory still is the state directory held by p. This is an observation
+// at one moment, not a lock: an entry that cannot be observed is a change.
+func (p *project) confirmStateDirectory() error {
+	current, err := p.proj.Lstat(".mandala")
+	opened, statErr := p.dir.Stat(".")
+	if err != nil || statErr != nil || !os.SameFile(current, opened) {
+		return problem("E_STATE_INVALID", "project directory changed during cleanup")
+	}
+	return nil
+}
+
+// isProblem reports whether err is the problem with the given code.
+func isProblem(err error, code string) bool {
+	var p *Problem
+	return errors.As(err, &p) && p.Code == code
+}
+
+// errSelectionChanged reports that a directory no longer is the directory
+// that was observed or held a moment earlier.
+var errSelectionChanged = errors.New("project directory changed while opening")
+
+// selectionFailure classifies a selection error for the command layer: a
+// directory that changed under the selection is a detectably changed
+// boundary, E_STATE_INVALID. Every other error is returned unchanged.
+func selectionFailure(err error) error {
+	if errors.Is(err, errSelectionChanged) {
+		return problem("E_STATE_INVALID", "project directory changed while opening")
+	}
+	return err
+}
+
+// directoryObservation is one eager observation of the identity of the
+// directory at a path. The identity is read at observation time, without
+// following a link at the final element, so that a later os.SameFile
+// comparison describes the directory that was there and not whatever
+// occupies the path when the comparison is made. On Windows the identity is
+// read through a metadata handle that stays open until close.
+type directoryObservation struct {
+	info     os.FileInfo
+	handle   *os.File
+	released bool
+}
+
+// close releases what the observation holds. It is idempotent.
+func (o *directoryObservation) close() {
+	if o == nil || o.released {
+		return
+	}
+	o.released = true
+	if o.handle != nil {
+		_ = o.handle.Close()
+	}
+}
+
+// observeDirectory observes the directory at path eagerly. Links in the path
+// components are followed, as any path lookup follows them; a link at the
+// final element is not. On Windows project_identity_windows.go replaces it
+// once during package initialization with a handle-derived observation,
+// because Windows reads a file ID lazily.
+var observeDirectory = func(path string) (*directoryObservation, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	return &directoryObservation{info: info}, nil
+}
+
+// openSelectionRoot is the single acquisition of an operational root during
+// project selection: the directory named by path when parent is nil, or the
+// named entry of an owned parent. It is called after the eager observation of
+// the directory and immediately before the open; the caller compares the
+// identity the root reports with the observation before the root is used.
+// Tests replace it to act in that interval.
+var openSelectionRoot = func(parent *os.Root, name string) (*os.Root, error) {
+	if parent == nil {
+		return os.OpenRoot(name)
+	}
+	return parent.OpenRoot(name)
+}
+
+// openObservedDirectory observes path eagerly and opens it as an operational
+// root through the selection seam. The root is returned only when it has the
+// observed identity. When path cannot be opened for a permission reason it
+// can only be searched: nothing is opened, the observation is returned
+// together with the open error, and the caller decides what that means. Any
+// other failure is reported under openStage when the open failed and under
+// inspectStage when an observation did; an empty stage leaves the error as
+// it is.
+func openObservedDirectory(path, openStage, inspectStage string) (*os.Root, *directoryObservation, error) {
+	observation, err := observeDirectory(path)
+	if err != nil {
+		return nil, nil, stageFailure(inspectStage, err)
+	}
+	if !isPlainDirectory(observation.info) {
+		observation.close()
+		return nil, nil, errSelectionChanged
+	}
+	root, openErr := openSelectionRoot(nil, path)
+	if openErr != nil {
+		if errors.Is(openErr, fs.ErrPermission) {
+			return nil, observation, openErr
+		}
+		observation.close()
+		return nil, nil, stageFailure(openStage, openErr)
+	}
+	defer observation.close()
+	opened, err := root.Stat(".")
+	if err != nil {
+		root.Close()
+		return nil, nil, stageFailure(inspectStage, err)
+	}
+	if !os.SameFile(opened, observation.info) {
+		root.Close()
+		return nil, nil, errSelectionChanged
+	}
+	return root, nil, nil
+}
+
+func stageFailure(stage string, err error) error {
+	if stage == "" {
+		return err
+	}
+	return fmt.Errorf("%s: %w", stage, err)
+}
+
+// searchLevel is one directory on the way from a project up to the file
+// system root. A directory that can be read is held as an os.Root, owned by
+// the level or borrowed from the caller. A directory that can only be
+// searched is held by an eager observation of its path alone; no operational
+// root is ever taken for it.
+type searchLevel struct {
+	path     string
+	root     *os.Root
+	observed *directoryObservation
+	borrowed bool // root belongs to the caller and is not released
+}
+
+// holdSearchLevel takes hold of the directory at path for a search.
+func holdSearchLevel(path string) (*searchLevel, error) {
+	level := &searchLevel{path: path}
+	root, observation, err := openObservedDirectory(path, "open project directory", "inspect project directory")
+	switch {
+	case root != nil:
+		level.root = root
+	case observation != nil:
+		level.observed = observation
+	default:
+		return nil, err
+	}
+	return level, nil
+}
+
+// identity returns the identity of the held directory as it is held.
+func (l *searchLevel) identity() (os.FileInfo, error) {
+	if l.root != nil {
+		return l.root.Stat(".")
+	}
+	if l.observed != nil {
+		return l.observed.info, nil
+	}
+	return nil, errSelectionChanged
+}
+
+// entry observes the named entry of the held directory without following a
+// link at that entry: through the root when the directory is held as one, by
+// an eager observation of the path when it is only searched.
+func (l *searchLevel) entry(name string) (os.FileInfo, error) {
+	if l.root != nil {
+		return l.root.Lstat(name)
+	}
+	observation, err := observeDirectory(filepath.Join(l.path, name))
+	if err != nil {
+		return nil, err
+	}
+	observation.close()
+	return observation.info, nil
+}
+
+// parent takes hold of the parent of the held directory and proves on the
+// way that the parent still contains, under the name the child was reached
+// through, the directory the child stands for. A readable parent is held as
+// a root and the proof is its own entry for the child. A parent that can
+// only be searched is held by observations alone: the named child and the
+// parent are observed eagerly and compared with what is held, and the parent
+// is observed again before it is relied upon. Only a failed observation or a
+// mismatch refuses; errors are staged as in openObservedDirectory.
+func (l *searchLevel) parent(openStage, inspectStage string) (*searchLevel, error) {
+	parentPath, base := filepath.Dir(l.path), filepath.Base(l.path)
+	child, err := l.identity()
+	if err != nil {
+		return nil, stageFailure(inspectStage, err)
+	}
+	root, observation, err := openObservedDirectory(parentPath, openStage, inspectStage)
+	if err == nil {
+		entry, err := root.Lstat(base)
+		if err != nil {
+			root.Close()
+			return nil, stageFailure(inspectStage, err)
+		}
+		if !isPlainDirectory(entry) || !os.SameFile(entry, child) {
+			root.Close()
+			return nil, errSelectionChanged
+		}
+		return &searchLevel{path: parentPath, root: root}, nil
+	}
+	if observation == nil {
+		return nil, err
+	}
+	// From here on the parent can only be searched: err is its permission
+	// failure, and no operational root is taken for it.
+	held := true
+	defer func() {
+		if held {
+			observation.close()
+		}
+	}()
+	entry, err := observeDirectory(l.path)
+	if err != nil {
+		return nil, stageFailure(inspectStage, err)
+	}
+	defer entry.close()
+	if !isPlainDirectory(entry.info) || !os.SameFile(entry.info, child) {
+		return nil, errSelectionChanged
+	}
+	again, err := observeDirectory(parentPath)
+	if err != nil {
+		return nil, stageFailure(inspectStage, err)
+	}
+	defer again.close()
+	if !os.SameFile(again.info, observation.info) {
+		return nil, errSelectionChanged
+	}
+	held = false
+	return &searchLevel{path: parentPath, observed: observation}, nil
+}
+
+// release releases what the level holds. A borrowed root is left alone.
+func (l *searchLevel) release() {
+	if l.root != nil && !l.borrowed {
+		_ = l.root.Close()
+	}
+	if l.observed != nil {
+		l.observed.close()
+	}
+}
+
+// selectProject turns a held directory that has a .mandala entry into the
+// selected project. entry is the observation of that entry the caller selected
+// on, and the state directory acquired for it must be that entry. A directory
+// that is only searched needs an operational root first; it is opened through
+// the selection seam and must be the directory the level observed. When it
+// cannot be opened, the ordinary open failure is kept. On success the
+// ownership of the root passes to the returned project.
+func (l *searchLevel) selectProject(entry os.FileInfo) (*project, error) {
+	if l.root == nil {
+		root, err := openSelectionRoot(nil, l.path)
+		if err != nil {
+			return nil, fmt.Errorf("open project directory: %w", err)
+		}
+		opened, err := root.Stat(".")
+		if err != nil {
+			root.Close()
+			return nil, fmt.Errorf("inspect project directory: %w", err)
+		}
+		if !os.SameFile(opened, l.observed.info) {
+			root.Close()
+			return nil, errSelectionChanged
+		}
+		l.root = root
+		l.observed.close()
+		l.observed = nil
+	}
+	l.borrowed = true
+	p := &project{root: l.path, proj: l.root}
+	if err := p.openStateDirectory(entry); err != nil {
+		p.Close()
+		l.root = nil
+		return nil, err
+	}
+	return p, nil
 }

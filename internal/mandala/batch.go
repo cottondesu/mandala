@@ -201,11 +201,7 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 	if err != nil {
 		return "", 0, err
 	}
-	root, err := ProjectRoot(start, project)
-	if err != nil {
-		return "", 0, err
-	}
-	p, err := openProject(root)
+	p, err := selectProject(start, project)
 	if err != nil {
 		return "", 0, err
 	}

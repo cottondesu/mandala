@@ -128,21 +128,21 @@ func selectGitExcludeLayoutVariant(t *testing.T, decision gitExcludeLayoutDecisi
 // below the Git phase. The handles are closed when the test ends.
 func retainFixtureRepository(t *testing.T, root string) *gitExcludeRepository {
 	t.Helper()
-	proj, err := os.OpenRoot(root)
+	p, err := selectCandidateProject(root)
 	if err != nil {
 		t.Fatalf("open fixture project %s: %v", root, err)
 	}
-	t.Cleanup(func() { proj.Close() })
-	marker, err := findGitMarker(proj, root)
+	t.Cleanup(func() { p.Close() })
+	marker, err := findGitMarker(p.proj, p.root)
 	if err != nil {
 		t.Fatalf("find Git marker of %s: %v", root, err)
 	}
 	gitPath := requireGit(t)
-	gitDirectory, err := gitPathRecord(gitPath, root, "--absolute-git-dir")
+	gitDirectory, err := p.gitPathRecord(gitPath, "--absolute-git-dir")
 	if err != nil {
 		t.Fatalf("resolve Git directory of %s: %v", root, err)
 	}
-	commonDirectory, err := gitPathRecord(gitPath, root, "--git-common-dir")
+	commonDirectory, err := p.gitPathRecord(gitPath, "--git-common-dir")
 	if err != nil {
 		t.Fatalf("resolve common directory of %s: %v", root, err)
 	}

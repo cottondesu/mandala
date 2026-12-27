@@ -188,7 +188,7 @@ func testStateEntryContract(t *testing.T, tc stateEntryCase) {
 	// The CLI resolves the project to a canonical path (project.go:56) before
 	// it calls Load. Load is exercised on that same path, so that the two
 	// report the same message for messages that embed the directory name.
-	loadRoot, err := ProjectRoot(root, "")
+	loadRoot, err := canonicalDirectory(root)
 	if err != nil {
 		t.Fatalf("%s: %s: resolve project: %v", contract, tc.name, err)
 	}

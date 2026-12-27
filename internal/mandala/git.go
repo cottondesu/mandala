@@ -30,20 +30,28 @@ type gitExcludeNotice struct {
 	message string
 }
 
-// ensureGitLocalExclude keeps .mandala/ out of Git for the project that proj
+// ensureGitLocalExclude keeps .mandala/ out of Git for the project that p
 // pins. The repository-local exclude file is changed only when the Git
 // directory and the common directory that Git reports are, by identity, the
 // nearest .git directory of the project (see bindGitExcludeRepository). For
 // every other layout nothing is written, and decideUnverifiedGitLayout
 // decides whether init refuses or continues with a notice.
-func ensureGitLocalExclude(proj *os.Root, root string) (gitExcludeNotice, error) {
+//
+// Git runs with the published project path as its working directory. Every
+// probe whose answer decides what happens to the project goes through
+// gitProbe, which confirms the selected project eagerly around the probe and
+// hands the answer on only when both confirmations hold.
+func ensureGitLocalExclude(p *project) (gitExcludeNotice, error) {
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
-		return gitExcludeNotice{}, handleUnavailableGit(proj, root, err)
+		return gitExcludeNotice{}, handleUnavailableGit(p, err)
 	}
-	inside, runErr := runGit(gitPath, root, "rev-parse", "--is-inside-work-tree")
+	inside, runErr := p.gitProbe(gitPath, "rev-parse", "--is-inside-work-tree")
+	if err := unconfirmedProject(runErr); err != nil {
+		return gitExcludeNotice{}, gitProbeFailure("detect Git worktree", runErr)
+	}
 	if runErr != nil || inside.exitCode != 0 {
-		marker, markerErr := hasGitMarker(proj, root)
+		marker, markerErr := hasGitMarker(p)
 		if markerErr != nil {
 			return gitExcludeNotice{}, gitExcludeFailure("inspect Git worktree marker: %v", markerErr)
 		}
@@ -63,31 +71,31 @@ func ensureGitLocalExclude(proj *os.Root, root string) (gitExcludeNotice, error)
 		return gitExcludeNotice{}, gitExcludeFailure("detect Git worktree: unexpected output")
 	}
 
-	tracked, err := gitTracksState(gitPath, root)
+	tracked, err := p.gitTracksState(gitPath)
 	if err != nil {
-		return gitExcludeNotice{}, gitExcludeFailure("check whether state is tracked: %v", err)
+		return gitExcludeNotice{}, gitProbeFailure("check whether state is tracked", err)
 	}
 	if tracked {
 		return gitExcludeNotice{}, gitExcludeFailure("%s is tracked by Git", gitStatePath)
 	}
 
-	ignored, err := gitIgnoresDirectory(gitPath, root)
+	ignored, err := p.gitIgnoresDirectory(gitPath)
 	if err != nil {
-		return gitExcludeNotice{}, gitExcludeFailure("check existing ignore rules: %v", err)
+		return gitExcludeNotice{}, gitProbeFailure("check existing ignore rules", err)
 	}
 	if ignored {
 		return gitExcludeNotice{}, nil
 	}
 
-	gitDirectory, err := gitPathRecord(gitPath, root, "--absolute-git-dir")
+	gitDirectory, err := p.gitPathRecord(gitPath, "--absolute-git-dir")
 	if err != nil {
-		return gitExcludeNotice{}, gitExcludeFailure("resolve repository-local exclude: %v", err)
+		return gitExcludeNotice{}, gitProbeFailure("resolve repository-local exclude", err)
 	}
-	commonDirectory, err := gitPathRecord(gitPath, root, "--git-common-dir")
+	commonDirectory, err := p.gitPathRecord(gitPath, "--git-common-dir")
 	if err != nil {
-		return gitExcludeNotice{}, gitExcludeFailure("resolve repository-local exclude: %v", err)
+		return gitExcludeNotice{}, gitProbeFailure("resolve repository-local exclude", err)
 	}
-	marker, err := findGitMarker(proj, root)
+	marker, err := findGitMarker(p.proj, p.root)
 	if err != nil {
 		return gitExcludeNotice{}, gitExcludeFailure("inspect Git worktree marker: %v", err)
 	}
@@ -104,7 +112,7 @@ func ensureGitLocalExclude(proj *os.Root, root string) (gitExcludeNotice, error)
 	if err != nil {
 		return gitExcludeNotice{}, rollbackGitExclude(&change, "update repository-local exclude", err)
 	}
-	ignored, err = gitIgnoresDirectory(gitPath, root)
+	ignored, err = p.gitIgnoresDirectory(gitPath)
 	if err != nil {
 		return gitExcludeNotice{}, rollbackGitExclude(&change, "verify repository-local ignore", err)
 	}
@@ -120,11 +128,84 @@ func ensureGitLocalExclude(proj *os.Root, root string) (gitExcludeNotice, error)
 	return gitExcludeNotice{}, nil
 }
 
+// gitUnconfirmed reports a Git probe whose answer was discarded because the
+// selected project could not be confirmed around it. The Git phase must not
+// consume the answer.
+type gitUnconfirmed struct {
+	err error
+}
+
+func (u *gitUnconfirmed) Error() string { return u.err.Error() }
+
+func (u *gitUnconfirmed) Unwrap() error { return u.err }
+
+// unconfirmedProject returns the cause when err reports a discarded probe,
+// and nil otherwise.
+func unconfirmedProject(err error) error {
+	var unconfirmed *gitUnconfirmed
+	if errors.As(err, &unconfirmed) {
+		return unconfirmed.err
+	}
+	return nil
+}
+
+// gitProbeFailure reports a Git probe failure under its stage. A probe whose
+// answer was discarded says so, naming the cause.
+func gitProbeFailure(stage string, err error) error {
+	if cause := unconfirmedProject(err); cause != nil {
+		return gitExcludeFailure("%s: the project directory could not be confirmed: %v", stage, cause)
+	}
+	return gitExcludeFailure("%s: %v", stage, err)
+}
+
+// gitProbe is the guarded Git probe of the selected project: the one that
+// every probe whose answer decides what happens to the project goes through.
+// The published project path is observed eagerly right before and right
+// after Git runs, and both observations must be the project directory that
+// p holds. Only then is the answer returned. Otherwise the answer is
+// discarded and the error ends the Git phase.
+func (p *project) gitProbe(gitPath string, args ...string) (gitCommandResult, error) {
+	if err := p.gitConfirmed(); err != nil {
+		return gitCommandResult{}, &gitUnconfirmed{err: err}
+	}
+	result, err := runGit(gitPath, p.root, args...)
+	if err != nil {
+		return result, err
+	}
+	if err := p.gitConfirmed(); err != nil {
+		return gitCommandResult{}, &gitUnconfirmed{err: err}
+	}
+	return result, nil
+}
+
+// gitConfirmed observes the published project path eagerly and reports
+// whether it still is a plain directory with the identity of the project
+// root that p holds. The observation is released before returning.
+func (p *project) gitConfirmed() error {
+	observation, err := observeDirectory(p.root)
+	if err != nil {
+		return fmt.Errorf("inspect project directory: %w", err)
+	}
+	defer observation.close()
+	if !isPlainDirectory(observation.info) {
+		return errGitProjectChanged
+	}
+	bound, err := p.proj.Stat(".")
+	if err != nil {
+		return fmt.Errorf("inspect project directory: %w", err)
+	}
+	if !os.SameFile(observation.info, bound) {
+		return errGitProjectChanged
+	}
+	return nil
+}
+
 // gitPathRecord returns the single complete path record that Git prints for
-// query. A truncated record, one that lacks its final LF, one that holds an
-// interior CR or LF, and one that is empty or relative are rejected.
-func gitPathRecord(gitPath, root, query string) (string, error) {
-	result, err := runGit(gitPath, root, "rev-parse", "--path-format=absolute", query)
+// the selected project for query. A truncated record, one that lacks its
+// final LF, one that holds an interior CR or LF, and one that is empty or
+// relative are rejected.
+func (p *project) gitPathRecord(gitPath, query string) (string, error) {
+	result, err := p.gitProbe(gitPath, "rev-parse", "--path-format=absolute", query)
 	if err != nil {
 		return "", err
 	}
@@ -232,8 +313,8 @@ func writeInitNotice(stderr io.Writer, notice gitExcludeNotice) {
 	_, _ = fmt.Fprintf(stderr, "%s\n", notice.message)
 }
 
-func handleUnavailableGit(proj *os.Root, root string, lookupErr error) error {
-	marker, err := hasGitMarker(proj, root)
+func handleUnavailableGit(p *project, lookupErr error) error {
+	marker, err := hasGitMarker(p)
 	if err != nil {
 		return gitExcludeFailure("inspect Git worktree marker: %v", err)
 	}
@@ -252,45 +333,49 @@ type gitMarkerLevel struct {
 }
 
 // gitMarker is the nearest .git entry found from the pinned project upward.
-// The entry was observed without opening its directory: through the pinned
-// project handle for the project itself, by pathname for an ancestor. chain
-// holds the directory chain that led to it, the project first, so that the
-// binding can be confirmed again by pathname before init succeeds.
+// The entry was observed without opening its directory: through a root held
+// on a directory that can be read, or by an eager observation of the path of
+// a directory that can only be searched. chain holds the directory chain
+// that led to it, the project first, so that the binding can be confirmed
+// again by pathname before init succeeds.
 type gitMarker struct {
 	chain    []gitMarkerLevel
 	identity os.FileInfo
 }
 
 // findGitMarker looks for the nearest .git entry from the pinned project
-// upward. The project itself is inspected through proj. Every ancestor is
-// inspected by pathname, which needs search permission only, and must
-// still be the directory that the level below was reached through.
-// Errors are returned without a stage prefix; the Git phase adds it.
+// upward. The project itself is inspected through proj, which is borrowed
+// and stays with the caller. Every ancestor is held while it is inspected,
+// as a root when it can be read and by its path when it can only be
+// searched, and must still be the directory that the level below was
+// reached through. Errors are returned without a stage prefix; the Git
+// phase adds it.
 func findGitMarker(proj *os.Root, root string) (*gitMarker, error) {
-	project, err := proj.Stat(".")
-	if err != nil {
-		return nil, err
-	}
-	chain := []gitMarkerLevel{{path: root, identity: project}}
-	entry, entryErr := proj.Lstat(".git")
+	level := &searchLevel{path: root, root: proj, borrowed: true}
+	defer func() { level.release() }()
+	chain := []gitMarkerLevel{}
 	for {
-		if entryErr == nil {
-			return &gitMarker{chain: chain, identity: entry}, nil
-		}
-		if !errors.Is(entryErr, os.ErrNotExist) {
-			return nil, entryErr
-		}
-		level := chain[len(chain)-1]
-		parent := filepath.Dir(level.path)
-		if parent == level.path {
-			return nil, nil
-		}
-		identity, err := ancestorIdentity(level.path, level.identity)
+		identity, err := level.identity()
 		if err != nil {
 			return nil, err
 		}
-		chain = append(chain, gitMarkerLevel{path: parent, identity: identity})
-		entry, entryErr = os.Lstat(filepath.Join(parent, ".git"))
+		chain = append(chain, gitMarkerLevel{path: level.path, identity: identity})
+		entry, err := level.entry(".git")
+		if err == nil {
+			return &gitMarker{chain: chain, identity: entry}, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if filepath.Dir(level.path) == level.path {
+			return nil, nil
+		}
+		parent, err := ancestorIdentity(level)
+		if err != nil {
+			return nil, err
+		}
+		level.release()
+		level = parent
 	}
 }
 
@@ -298,39 +383,56 @@ func findGitMarker(proj *os.Root, root string) (*gitMarker, error) {
 // that was reached one level below.
 var errGitProjectChanged = errors.New("project directory changed while opening")
 
-// ancestorIdentity confirms, by pathname, that path still is the directory
-// that child stands for, and returns the identity of its parent.
-func ancestorIdentity(path string, child os.FileInfo) (os.FileInfo, error) {
-	entry, err := os.Lstat(path)
-	if err != nil || !isPlainDirectory(entry) || !os.SameFile(entry, child) {
-		return nil, errors.Join(err, errGitProjectChanged)
+// ancestorIdentity returns the level above the held directory, proving on
+// the way that the parent still contains the held directory under the name
+// it was reached through. The proof is shared with the project search and
+// init: a readable parent is held as a root, a parent that can only be
+// searched is observed eagerly. Every failure counts as a change; the cause
+// of a failed observation is reported with it.
+func ancestorIdentity(level *searchLevel) (*searchLevel, error) {
+	parent, err := level.parent("", "")
+	if err == nil {
+		return parent, nil
 	}
-	return os.Lstat(filepath.Dir(path))
+	if errors.Is(err, errSelectionChanged) {
+		return nil, errGitProjectChanged
+	}
+	return nil, errors.Join(err, errGitProjectChanged)
 }
 
 // confirmed reports whether every directory of the chain still has the
 // identity that was recorded when the marker was found, and whether the
 // .git entry of the directory holding the marker still is the directory
-// that common stands for.
+// that common stands for. Every observation is eager.
 func (marker gitMarker) confirmed(common os.FileInfo) bool {
 	for _, level := range marker.chain {
-		entry, err := os.Lstat(level.path)
-		if err != nil || !isPlainDirectory(entry) || !os.SameFile(entry, level.identity) {
+		if !observedDirectoryIs(level.path, level.identity) {
 			return false
 		}
 	}
 	holder := marker.chain[len(marker.chain)-1]
-	entry, err := os.Lstat(filepath.Join(holder.path, ".git"))
-	return err == nil && isPlainDirectory(entry) && os.SameFile(entry, common)
+	return observedDirectoryIs(filepath.Join(holder.path, ".git"), common)
 }
 
-func hasGitMarker(proj *os.Root, root string) (bool, error) {
-	marker, err := findGitMarker(proj, root)
+// observedDirectoryIs reports whether the directory at path is, right now, a
+// plain directory with the given identity. The observation is eager and is
+// released before returning.
+func observedDirectoryIs(path string, identity os.FileInfo) bool {
+	observation, err := observeDirectory(path)
+	if err != nil {
+		return false
+	}
+	defer observation.close()
+	return isPlainDirectory(observation.info) && os.SameFile(observation.info, identity)
+}
+
+func hasGitMarker(p *project) (bool, error) {
+	marker, err := findGitMarker(p.proj, p.root)
 	return marker != nil, err
 }
 
-func gitTracksState(gitPath, root string) (bool, error) {
-	result, err := runGit(gitPath, root, "ls-files", "--error-unmatch", "--", gitStatePathspec)
+func (p *project) gitTracksState(gitPath string) (bool, error) {
+	result, err := p.gitProbe(gitPath, "ls-files", "--error-unmatch", "--", gitStatePathspec)
 	if err != nil {
 		return false, err
 	}
@@ -344,8 +446,8 @@ func gitTracksState(gitPath, root string) (bool, error) {
 	}
 }
 
-func gitIgnoresDirectory(gitPath, root string) (bool, error) {
-	result, err := runGit(gitPath, root, "check-ignore", "--no-index", "-q", "--", gitExcludeRule)
+func (p *project) gitIgnoresDirectory(gitPath string) (bool, error) {
+	result, err := p.gitProbe(gitPath, "check-ignore", "--no-index", "-q", "--", gitExcludeRule)
 	if err != nil {
 		return false, err
 	}

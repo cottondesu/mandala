@@ -27,13 +27,16 @@ type wireCell struct {
 	Required *bool   `json:"required"`
 }
 
+// Load reads the state of the project at the exact root. It is the one-shot
+// selection of a project for a read: the project and its state directory are
+// acquired, verified and released inside, and only the state is returned.
 func Load(root string) (State, error) {
-	dir, err := openMandalaDirectory(root)
+	p, err := selectExactProject(root)
 	if err != nil {
 		return State{}, err
 	}
-	defer dir.Close()
-	return loadFromDirectory(dir)
+	defer p.Close()
+	return p.load()
 }
 
 // Test seam: openStateFile is the data open that runs after the state.json
@@ -160,7 +163,7 @@ func checkUniqueJSONKeys(decoder *json.Decoder) error {
 type project struct {
 	root   string
 	proj   *os.Root
-	dir    *os.Root
+	dir    *os.Root // nil until the state directory is acquired
 	closed bool
 }
 
@@ -172,56 +175,52 @@ var saveState = (*project).save
 // to act after the confirmation passed and before the publication.
 var confirmState = (*project).confirm
 
-// openProject opens the project at root with the validation every state access
-// applies, and retains both handles. The caller is their single owner and
-// releases them with Close. On error every handle is closed.
-func openProject(root string) (*project, error) {
-	proj, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, fmt.Errorf("open project directory: %w", err)
-	}
-	dir, err := openStateDirectory(proj, root)
-	if err != nil {
-		proj.Close()
-		return nil, err
-	}
-	return &project{root: root, proj: proj, dir: dir}, nil
-}
-
-// openMandalaDirectory opens the .mandala state directory of the project at
-// root for one-shot reads. The project handle is closed before it returns.
-func openMandalaDirectory(root string) (*os.Root, error) {
-	project, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, fmt.Errorf("open project directory: %w", err)
-	}
-	defer project.Close()
-	return openStateDirectory(project, root)
-}
-
-// openStateDirectory opens .mandala inside the open project handle proj. root
-// is the published project path, used in messages only.
-func openStateDirectory(proj *os.Root, root string) (*os.Root, error) {
-	info, err := proj.Lstat(".mandala")
+// stateBoundary observes the .mandala entry of the project root once, through
+// the root and without following a link at the entry. An absent entry is the
+// ordinary absence of a project state directory, and an entry that is not a
+// plain directory is an invalid boundary. The observation is what the state
+// directory acquired for the entry must match.
+func (p *project) stateBoundary() (os.FileInfo, error) {
+	info, err := p.proj.Lstat(".mandala")
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, problem("E_NO_PROJECT", "project directory %q is missing", filepath.Join(root, ".mandala"))
+		return nil, problem("E_NO_PROJECT", "project directory %q is missing", filepath.Join(p.root, ".mandala"))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("inspect project directory: %w", err)
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, problem("E_STATE_INVALID", "%q is not a regular directory", filepath.Join(root, ".mandala"))
+	if !isPlainDirectory(info) {
+		return nil, problem("E_STATE_INVALID", "%q is not a regular directory", filepath.Join(p.root, ".mandala"))
 	}
-	dir, err := proj.OpenRoot(".mandala")
+	return info, nil
+}
+
+// openStateDirectory acquires the state directory for entry, the rooted
+// observation of the .mandala entry that the caller selected on, and attaches
+// it to p. The root that the selection seam opens for the entry must be that
+// entry. From here on the held root is the identity of the state directory.
+// On error nothing is attached.
+func (p *project) openStateDirectory(entry os.FileInfo) error {
+	dir, err := openSelectionRoot(p.proj, ".mandala")
 	if err != nil {
-		return nil, fmt.Errorf("open project state directory: %w", err)
+		return fmt.Errorf("open project state directory: %w", err)
 	}
 	opened, err := dir.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
+	if err != nil || !os.SameFile(entry, opened) {
 		dir.Close()
-		return nil, problem("E_STATE_INVALID", "project directory changed while opening")
+		return problem("E_STATE_INVALID", "project directory changed while opening")
 	}
-	return dir, nil
+	p.dir = dir
+	return nil
+}
+
+// acquireStateDirectory observes the boundary of p and acquires the state
+// directory for that observation.
+func (p *project) acquireStateDirectory() error {
+	entry, err := p.stateBoundary()
+	if err != nil {
+		return err
+	}
+	return p.openStateDirectory(entry)
 }
 
 // load reads the state from the directory this project opened.
@@ -268,15 +267,21 @@ func (p *project) unconfirmed() error {
 	return problem("E_STATE_INVALID", "project state directory %q can no longer be confirmed as the state directory read by this command; nothing was written", filepath.Join(p.root, ".mandala"))
 }
 
-// Close releases both handles of p. It is idempotent, so the single owner can
-// defer it and still close early.
+// Close releases the handles p holds, the state directory first. A project
+// that never acquired a state directory releases its project directory alone.
+// It is idempotent, so the single owner can defer it and still close early.
 func (p *project) Close() error {
 	if p.closed {
 		return nil
 	}
 	p.closed = true
-	dirErr := p.dir.Close()
-	projErr := p.proj.Close()
+	var dirErr, projErr error
+	if p.dir != nil {
+		dirErr = p.dir.Close()
+	}
+	if p.proj != nil {
+		projErr = p.proj.Close()
+	}
 	return errors.Join(dirErr, projErr)
 }
 

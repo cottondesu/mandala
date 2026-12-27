@@ -62,7 +62,7 @@ func TestPinnedStateHandleWritesOnlyToOpenedDirectory(t *testing.T) {
 	t.Run("no rebind", func(t *testing.T) {
 		root := newReproProject(t, filepath.Join(t.TempDir(), "proj"), goal, "alpha")
 		dirBefore := directoryIdentity(t, filepath.Join(root, ".mandala"))
-		p, err := openProject(root)
+		p, err := selectExactProject(root)
 		if err != nil {
 			t.Fatal(err)
 		}
