@@ -33,14 +33,11 @@ type wireCell struct {
 // Load needs an operational root: a directory that can only be searched
 // keeps the ordinary open failure, whatever its .mandala entry means.
 func Load(root string) (State, error) {
-	p, err := selectCandidateProject(root)
+	p, err := selectExactProject(root)
 	if err != nil {
-		return State{}, selectionFailure(err)
-	}
-	defer p.Close()
-	if err := p.acquireStateDirectory(); err != nil {
 		return State{}, err
 	}
+	defer p.Close()
 	return p.load()
 }
 

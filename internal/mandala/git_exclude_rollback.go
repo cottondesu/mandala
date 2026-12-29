@@ -43,7 +43,7 @@ func (change gitExcludeChange) rollback() (returnErr error) {
 	if change.identity == nil {
 		return repository.removeCreatedInfo()
 	}
-	if err := verifyHeldDirectory(repository.info, trustProject); err != nil {
+	if err := checkHeldDirectory(repository.info, trustProject); err != nil {
 		return fmt.Errorf("verify exclude directory protection for rollback: %w", err)
 	}
 	root := repository.info
@@ -71,8 +71,12 @@ func (change gitExcludeChange) rollback() (returnErr error) {
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(change.identity, opened) || opened.Size() != expectedSize {
 		return fmt.Errorf("exclude file content changed after update")
 	}
-	if err := verifyHeldState(file); err != nil {
-		return fmt.Errorf("verify exclude file protection for rollback: %w", err)
+	if !change.created || expectedSize != 0 {
+		if err := verifyStateTrust(file); err != nil {
+			return fmt.Errorf("verify exclude file protection for rollback: %w", err)
+		}
+	} else if excludeFileHasMultipleLinks(file, opened) {
+		return fmt.Errorf("created exclude file has more than one link")
 	}
 	appended := make([]byte, len(change.appended))
 	read, err := file.ReadAt(appended, change.originalSize)

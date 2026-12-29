@@ -136,7 +136,7 @@ var (
 
 // readCIVerifier returns the Python script the workflow runs on its Windows
 // runners and the mandatory names it lists, in file order.
-func readCIVerifier(t *testing.T) ciVerifier {
+func readCIWorkflowScript(t *testing.T, command, endMarker string) string {
 	t.Helper()
 	data, err := os.ReadFile(ciWorkflowRelPath)
 	if err != nil {
@@ -145,22 +145,22 @@ func readCIVerifier(t *testing.T) ciVerifier {
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	start := -1
 	for index, line := range lines {
-		if strings.TrimSpace(line) == ciVerifierCommand {
+		if strings.TrimSpace(line) == command {
 			if start >= 0 {
-				t.Fatalf("%s has more than one %q heredoc", ciWorkflowRelPath, ciVerifierCommand)
+				t.Fatalf("%s has more than one %q heredoc", ciWorkflowRelPath, command)
 			}
 			start = index
 		}
 	}
 	if start < 0 {
-		t.Fatalf("%s does not run a %q heredoc", ciWorkflowRelPath, ciVerifierCommand)
+		t.Fatalf("%s does not run a %q heredoc", ciWorkflowRelPath, command)
 	}
 	indent := lines[start][:len(lines[start])-len(strings.TrimLeft(lines[start], " "))]
 	var body []string
 	end := -1
 	for index := start + 1; index < len(lines); index++ {
 		line := lines[index]
-		if strings.TrimSpace(line) == ciVerifierEnd {
+		if strings.TrimSpace(line) == endMarker {
 			end = index
 			break
 		}
@@ -170,8 +170,16 @@ func readCIVerifier(t *testing.T) ciVerifier {
 		body = append(body, strings.TrimPrefix(line, indent))
 	}
 	if end < 0 {
-		t.Fatalf("the %q heredoc in %s is not terminated", ciVerifierCommand, ciWorkflowRelPath)
+		t.Fatalf("the %q heredoc in %s is not terminated", command, ciWorkflowRelPath)
 	}
+
+	return strings.Join(body, "\n") + "\n"
+}
+
+func readCIVerifier(t *testing.T) ciVerifier {
+	t.Helper()
+	script := readCIWorkflowScript(t, ciVerifierCommand, ciVerifierEnd)
+	body := strings.Split(strings.TrimSuffix(script, "\n"), "\n")
 
 	var names []ciRequiredName
 	inList := false
@@ -198,7 +206,7 @@ func readCIVerifier(t *testing.T) ciVerifier {
 	if len(names) == 0 {
 		t.Fatalf("%s lists no mandatory tests", ciWorkflowRelPath)
 	}
-	return ciVerifier{script: strings.Join(body, "\n") + "\n", names: names}
+	return ciVerifier{script: script, names: names}
 }
 
 // packageTestFunctions returns the top-level test functions declared in the

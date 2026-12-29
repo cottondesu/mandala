@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 )
 
 const rootHelp = `Usage: mandala [--project DIR] <command> [flags] [arguments]
@@ -44,18 +43,7 @@ func run(args []string, start string, stdin io.Reader, stdout, stderr io.Writer,
 // accepted and before any project is resolved: whether the start and the
 // override it names can be verified at all. Windows replaces it to accept
 // only an explicit, fully qualified local drive path.
-var validateProjectStart = func(start projectStart, project string) error {
-	if !start.processCWD || project == "" || filepath.IsAbs(project) {
-		return nil
-	}
-	// Relative selection first proves that the process still occupies the
-	// protected directory used as the base for the override.
-	_, root, err := openInitialDirectory(start.path, true)
-	if err != nil {
-		return selectionFailure(err)
-	}
-	return root.Close()
-}
+var validateProjectStart = func(projectStart, string) error { return nil }
 
 // runWithProjectStart is run for a start that may be the working directory
 // of the process.
@@ -148,13 +136,7 @@ func execute(name string, args []string, start projectStart, project string, std
 		if err != nil {
 			return "", 0, problem("E_USAGE", "%v", err)
 		}
-		root := projectPath(start.path, project)
-		if project == "" {
-			root = start.path
-		}
-		// The start is bound to the working directory of the process only
-		// while no --project names another directory.
-		return initCommandAt(root, project == "" && start.processCWD, s, stderr)
+		return initCommandFor(start.exactPath(project), s, stderr)
 	}
 	if name == "clean" {
 		return "", 0, cleanAtPath(start.path, start.processCWD, project)

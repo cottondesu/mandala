@@ -41,14 +41,37 @@ const (
 	posixACLWrite = 0x02
 )
 
-var posixACLXattr, _ = syscall.BytePtrFromString("system.posix_acl_access")
+var (
+	posixACLXattr, _        = syscall.BytePtrFromString("system.posix_acl_access")
+	posixDefaultACLXattr, _ = syscall.BytePtrFromString("system.posix_acl_default")
+)
+
+func init() {
+	verifyBoundaryCreation = verifyLinuxBoundaryCreation
+}
+
+func verifyLinuxBoundaryCreation(root *os.Root) error {
+	f, err := root.Open(".")
+	if err != nil {
+		return untrustedDirectory(root.Name(), trustProject, err)
+	}
+	defer f.Close()
+	data, err := readPosixACL(int(f.Fd()), posixDefaultACLXattr)
+	if err == nil {
+		err = verifyPosixACL(data, true)
+	}
+	if err != nil {
+		return untrustedDirectory(root.Name(), trustProject, fmt.Errorf("cannot use its default ACL: %w", err))
+	}
+	return nil
+}
 
 // verifyHeldACL reads the POSIX access ACL of the held directory through
 // fgetxattr on its descriptor. The owner, group and mask entries are the mode
 // bits already checked; a named user or group entry must not grant write
 // access, and the state directory admits no named entry at all.
 func verifyHeldACL(f *os.File, info os.FileInfo, role trustRole) error {
-	data, err := readPosixACL(int(f.Fd()))
+	data, err := readPosixACL(int(f.Fd()), posixACLXattr)
 	if err != nil {
 		return fmt.Errorf("cannot read its POSIX ACL: %w", err)
 	}
@@ -56,14 +79,11 @@ func verifyHeldACL(f *os.File, info os.FileInfo, role trustRole) error {
 }
 
 func verifyStateACL(f *os.File, info os.FileInfo) error {
-	data, err := readPosixACL(int(f.Fd()))
+	data, err := readPosixACL(int(f.Fd()), posixACLXattr)
 	if err != nil {
-		return untrustedState(fmt.Errorf("cannot read its POSIX ACL: %w", err))
+		return fmt.Errorf("cannot read its POSIX ACL: %w", err)
 	}
-	if err := verifyPosixACL(data, false); err != nil {
-		return untrustedState(err)
-	}
-	return nil
+	return verifyPosixACL(data, false)
 }
 
 // fgetxattr is not exported by the syscall package; the number is available
@@ -81,8 +101,8 @@ func fgetxattr(fd int, name *byte, buf []byte) (int, error) {
 }
 
 // readPosixACL returns nil when the object has no extended ACL (ENODATA).
-func readPosixACL(fd int) ([]byte, error) {
-	size, err := fgetxattr(fd, posixACLXattr, nil)
+func readPosixACL(fd int, attribute *byte) ([]byte, error) {
+	size, err := fgetxattr(fd, attribute, nil)
 	if err != nil {
 		if err == syscall.ENODATA {
 			return nil, nil
@@ -93,7 +113,7 @@ func readPosixACL(fd int) ([]byte, error) {
 		return nil, errors.New("the ACL is empty")
 	}
 	buf := make([]byte, size)
-	n, err := fgetxattr(fd, posixACLXattr, buf)
+	n, err := fgetxattr(fd, attribute, buf)
 	if err != nil {
 		if err == syscall.ENODATA {
 			return nil, nil
@@ -109,26 +129,41 @@ func verifyPosixACL(data []byte, admitNoNamedEntry bool) error {
 	}
 	// Header: version (4 bytes), then 8-byte entries of tag, permission and
 	// identifier, in the native byte order.
-	if len(data) < 4 || (len(data)-4)%8 != 0 || binary.NativeEndian.Uint32(data) != posixACLXattrVersion {
+	if len(data) < 4 || (len(data)-4)%8 != 0 || binary.LittleEndian.Uint32(data) != posixACLXattrVersion {
 		return errors.New("its POSIX ACL has an unknown form")
 	}
+	var mask uint16
+	var hasMask, hasNamedEntry, namedWrite bool
 	for offset := 4; offset < len(data); offset += 8 {
 		entry := data[offset : offset+8]
-		tag := binary.NativeEndian.Uint16(entry)
-		permission := binary.NativeEndian.Uint16(entry[2:])
+		tag := binary.LittleEndian.Uint16(entry)
+		permission := binary.LittleEndian.Uint16(entry[2:])
+		if permission&^uint16(7) != 0 {
+			return errors.New("its POSIX ACL has unknown permissions")
+		}
 		switch tag {
 		case posixACLUser, posixACLGroup:
 			if admitNoNamedEntry {
 				return errors.New("its POSIX ACL names another principal")
 			}
-			if permission&posixACLWrite != 0 {
-				return errors.New("its POSIX ACL lets another principal write it")
+			hasNamedEntry = true
+			namedWrite = namedWrite || permission&posixACLWrite != 0
+		case posixACLMask:
+			if hasMask {
+				return errors.New("its POSIX ACL has more than one mask")
 			}
-		case posixACLUserObj, posixACLGroupObj, posixACLMask, posixACLOther:
+			mask, hasMask = permission, true
+		case posixACLUserObj, posixACLGroupObj, posixACLOther:
 			// Reflected in the mode bits.
 		default:
 			return fmt.Errorf("its POSIX ACL has an unknown entry type %d", tag)
 		}
+	}
+	if hasNamedEntry && !hasMask {
+		return errors.New("its POSIX ACL has named entries without a mask")
+	}
+	if namedWrite && mask&posixACLWrite != 0 {
+		return errors.New("its POSIX ACL lets another principal write it")
 	}
 	return nil
 }

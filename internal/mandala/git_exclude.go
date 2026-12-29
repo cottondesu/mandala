@@ -79,7 +79,7 @@ func bindGitExcludeRepository(marker *gitMarker, gitDirectory, commonDirectory s
 	if !marker.confirmed(commonIdentity) {
 		return nil, false, errors.Join(errGitExcludeBindingChanged, common.Close())
 	}
-	if err := verifyHeldDirectory(common, trustProject); err != nil {
+	if err := checkHeldDirectory(common, trustProject); err != nil {
 		return nil, false, errors.Join(fmt.Errorf("verify Git common directory protection: %w", err), common.Close())
 	}
 	return &gitExcludeRepository{marker: *marker, common: common, commonIdentity: commonIdentity}, true, nil
@@ -132,7 +132,7 @@ func (repository *gitExcludeRepository) openInfo(create bool) error {
 		return errors.Join(fmt.Errorf("exclude directory changed while opening"), closeErr)
 	}
 	repository.infoIdentity = current
-	if err := verifyHeldDirectory(opened, trustProject); err != nil {
+	if err := checkHeldDirectory(opened, trustProject); err != nil {
 		return fmt.Errorf("verify exclude directory protection: %w", err)
 	}
 	return nil
@@ -203,11 +203,16 @@ func (repository *gitExcludeRepository) appendRule() (change gitExcludeChange, r
 	if excludeFileHasMultipleLinks(file, opened) {
 		return change, fmt.Errorf("exclude file has more than one link")
 	}
-	if err := verifyHeldState(file); err != nil {
+	if created {
+		// Record the file we exclusively created, so even a refusal of
+		// its inherited protection can remove our own empty file.
+		change.identity = opened
+		change.created = true
+	}
+	if err := verifyStateTrust(file); err != nil {
 		return change, fmt.Errorf("verify exclude file protection: %w", err)
 	}
 	change.identity = opened
-	change.created = created
 
 	size := opened.Size()
 	change.originalSize = size

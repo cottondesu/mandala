@@ -473,6 +473,7 @@ jobs:
               'TestSecurityI02ExistingStateNeverOverwritten',
               'TestSecurityI03UnavailablePublishReportsIO',
               'TestSecurityI04UntrustedTargetRefusedBeforeWriting',
+              'TestSecurityI04UnsupportedFilesystem',
               'TestSecurityI05GitExcludeNotRewrittenBeforeConfirmation',
           ]
 
@@ -482,12 +483,13 @@ jobs:
               'TestSecurityP02RelativeProjectControl',
               'TestSecurityP09StickySharedAncestorRejected',
               'TestSecurityP10UnverifiableSearchLevelRejected',
+              'TestSecurityP13UnixBoundaryACL',
           ]
 
           MANDATORY = {
               # P11: cmd/mandala/security_contract_darwin_test.go
               'macOS': SHARED + UNIX + ['TestSecurityP11NoCgoBuildRefusesProjectOperations'],
-              'Linux': SHARED + UNIX,
+              'Linux': SHARED + UNIX + ['TestSecurityI04LinuxDefaultACL'],
               # P04, P05, P12: cmd/mandala/security_contract_windows_test.go
               'Windows': SHARED + [
                   'TestSecurityP04ImplicitWorkingDirectoryRefusedOnWindows',
@@ -517,6 +519,7 @@ jobs:
               'TestSecurityP12UntrustedWindowsBoundaryRejected/unresolvable_principal_boundary',
               'TestSecurityP12UntrustedWindowsBoundaryRejected/temporary_drive_mapping',
               'TestSecurityP12UntrustedWindowsBoundaryRejected/device_or_unc_path',
+              'TestSecurityP12UntrustedWindowsBoundaryRejected/reparse_points',
           ]
 
           def mandatory_subtests(runner_os):

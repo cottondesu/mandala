@@ -195,6 +195,7 @@ func TestSecurityP12UntrustedWindowsBoundaryRejected(t *testing.T) {
 
 	t.Run("device_or_unc_path", func(t *testing.T) {
 		base := t.TempDir()
+		before := snapshotTree(t, base)
 		for _, path := range []string{
 			`\\localhost\c$\Windows`,
 			`\\?\C:\Windows`,
@@ -205,8 +206,35 @@ func TestSecurityP12UntrustedWindowsBoundaryRejected(t *testing.T) {
 			args := []string{"--project", path, "add", "x"}
 			requireRefusal(t, commandLabel(args), run(t, binary, base, args...), windowsRelativeRefusal(path), "")
 		}
-		requireUnchangedTree(t, "path form refusals", base, snapshotTree(t, base))
+		requireUnchangedTree(t, "path form refusals", base, before)
 	})
+	t.Run("reparse_points", func(t *testing.T) {
+		base := t.TempDir()
+		project := requireProjectDir(t, base)
+		initProject(t, binary, project, "Kept")
+		state := snapshotTree(t, project)
+
+		junction := filepath.Join(base, "junction")
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", junction, project).CombinedOutput(); err != nil {
+			t.Fatalf("create fixture junction: %v: %s", err, output)
+		}
+		t.Cleanup(func() {
+			if err := os.Remove(junction); err != nil {
+				t.Error(err)
+			}
+		})
+		link := filepath.Join(base, "symlink")
+		if err := os.Symlink(project, link); err != nil {
+			t.Fatalf("create fixture symlink: %v", err)
+		}
+		for _, path := range []string{junction, link} {
+			args := []string{"--project", path, "add", "Refused"}
+			requireRefusal(t, commandLabel(args), run(t, binary, base, args...),
+				"mandala: E_STATE_INVALID: ", "links and reparse points are unsupported on this path\n")
+		}
+		requireUnchangedTree(t, "invalid reparse paths", project, state)
+	})
+
 }
 
 // freeDriveLetter returns a drive letter that subst can map now.

@@ -16,5 +16,5 @@ func verifyDirectoryTrust(f *os.File, path string, role trustRole) error {
 }
 
 func verifyStateTrust(f *os.File) error {
-	return untrustedState(errTrustVerifierUnavailable)
+	return errTrustVerifierUnavailable
 }

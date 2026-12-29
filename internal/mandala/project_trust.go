@@ -41,22 +41,29 @@ func (r trustRole) String() string {
 // it is on, its owner, its access rules for the role, and its ACL. A
 // directory whose protection cannot be proven is refused as E_STATE_INVALID.
 func verifyHeldDirectory(root *os.Root, role trustRole) error {
-	f, err := root.Open(".")
-	if err != nil {
-		return untrustedDirectory(root.Name(), role, fmt.Errorf("cannot open it for verification: %w", err))
-	}
-	defer f.Close()
-	if err := verifyDirectoryTrust(f, root.Name(), role); err != nil {
+	if err := checkHeldDirectory(root, role); err != nil {
 		return untrustedDirectory(root.Name(), role, err)
 	}
 	return nil
+}
+
+func checkHeldDirectory(root *os.Root, role trustRole) error {
+	f, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("cannot open it for verification: %w", err)
+	}
+	defer f.Close()
+	return verifyDirectoryTrust(f, root.Name(), role)
 }
 
 // verifyHeldState verifies the state file through the handle it was read by:
 // the effective user owns it, it is a regular file with a single link, and no
 // other principal can write it.
 func verifyHeldState(f *os.File) error {
-	return verifyStateTrust(f)
+	if err := verifyStateTrust(f); err != nil {
+		return untrustedState(err)
+	}
+	return nil
 }
 
 // untrustedDirectory refuses a directory whose protection cannot be proven.
@@ -102,7 +109,7 @@ func (p *project) verifyProjectTrust() error {
 // the filesystem anchor. Each parent must be protected before its entries
 // are consulted. A Unix link is read through that parent and its target is
 // traversed by the same rules. Windows reparse points are refused.
-func observeProtectedProjectPath(path string) (string, os.FileInfo, error) {
+func observeProtectedProjectPath(path string, expected os.FileInfo, relative string) (string, os.FileInfo, error) {
 	if !filepath.IsAbs(path) {
 		// A named path supplied by an internal caller can be relative on Unix.
 		// The Windows command validates its path form before selection.
@@ -136,9 +143,24 @@ func observeProtectedProjectPath(path string) (string, os.FileInfo, error) {
 		}
 	}()
 	parts := splitProjectPath(path[len(volume):])
+	if expected != nil {
+		// The empty component marks where the walk must reach the process
+		// CWD before following any relative override through its held root.
+		parts = append(parts, "")
+		parts = append(parts, splitProjectPath(relative)...)
+	}
 	links := 0
 	for len(parts) != 0 {
 		parent := held[len(held)-1]
+		name := parts[0]
+		parts = parts[1:]
+		if name == "" {
+			observed, err := parent.root.Stat(".")
+			if err != nil || !os.SameFile(expected, observed) {
+				return "", nil, errSelectionChanged
+			}
+			continue
+		}
 		role := trustAncestor
 		if len(held) == 1 {
 			role = trustAnchor
@@ -146,8 +168,6 @@ func observeProtectedProjectPath(path string) (string, os.FileInfo, error) {
 		if err := verifyHeldDirectory(parent.root, role); err != nil {
 			return "", nil, err
 		}
-		name := parts[0]
-		parts = parts[1:]
 		if name == "." {
 			continue
 		}

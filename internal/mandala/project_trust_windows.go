@@ -345,23 +345,23 @@ func verifyWindowsProtection(handle syscall.Handle, role trustRole) error {
 func verifyStateTrust(f *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
-		return untrustedState(fmt.Errorf("cannot inspect it: %w", err))
+		return fmt.Errorf("cannot inspect it: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return untrustedState(errors.New("it is not a regular file"))
+		return errors.New("it is not a regular file")
 	}
 	var data syscall.ByHandleFileInformation
 	if err := syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &data); err != nil {
-		return untrustedState(fmt.Errorf("cannot inspect its links: %w", err))
+		return fmt.Errorf("cannot inspect its links: %w", err)
 	}
 	if data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return untrustedState(errors.New("it is a reparse point"))
+		return errors.New("it is a reparse point")
 	}
 	if data.NumberOfLinks != 1 {
-		return untrustedState(fmt.Errorf("it has %d hard links", data.NumberOfLinks))
+		return fmt.Errorf("it has %d hard links", data.NumberOfLinks)
 	}
 	if err := verifyWindowsStateProtection(syscall.Handle(f.Fd())); err != nil {
-		return untrustedState(err)
+		return err
 	}
 	return nil
 }
@@ -411,6 +411,13 @@ func verifyWindowsVolume(f *os.File, path string) error {
 		return errors.New("only fully qualified local drive paths such as C:\\path are supported; UNC and device paths are not")
 	}
 	driveRoot := volume + `\`
+	name, flags, err := volumeInformation(syscall.Handle(f.Fd()))
+	if err != nil {
+		return err
+	}
+	if name != "NTFS" || flags&filePersistentACLs == 0 {
+		return fmt.Errorf("its volume is %s; only local NTFS is supported", name)
+	}
 	target, err := queryDosDevice(volume)
 	if err != nil {
 		return fmt.Errorf("cannot resolve drive %s: %w", volume, err)
@@ -420,13 +427,6 @@ func verifyWindowsVolume(f *os.File, path string) error {
 	}
 	if kind, _, _ := getDriveTypeProc.Call(uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(driveRoot)))); kind != driveFixed {
 		return fmt.Errorf("drive %s is not a fixed local drive", volume)
-	}
-	name, flags, err := volumeInformation(syscall.Handle(f.Fd()))
-	if err != nil {
-		return err
-	}
-	if name != "NTFS" || flags&filePersistentACLs == 0 {
-		return fmt.Errorf("its volume is %s; only local NTFS is supported", name)
 	}
 	opened, err := finalPathName(syscall.Handle(f.Fd()), fileNameOpened)
 	if err != nil {
@@ -674,7 +674,7 @@ func createWindowsTemporaryState(dir *os.Root, name string) (*os.File, error) {
 		return nil, err
 	}
 	defer handle.Close()
-	return ntCreateRelative(handle, name, descriptor, false, fileGenericWrite)
+	return ntCreateRelative(handle, name, descriptor, false, fileGenericWrite|fileReadAttributes)
 }
 
 func init() {

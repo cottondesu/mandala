@@ -300,8 +300,12 @@ func initCommand(root string, state State, stderr io.Writer) (string, int, error
 // initCommandAt is initCommand for a root that may be the working directory
 // of the process; see initProjectNoticingAt.
 func initCommandAt(root string, bindCWD bool, state State, stderr io.Writer) (string, int, error) {
+	return initCommandFor(initialProjectPath{path: root, bindCWD: bindCWD}, state, stderr)
+}
+
+func initCommandFor(path initialProjectPath, state State, stderr io.Writer) (string, int, error) {
 	var notice gitExcludeNotice
-	if err := initProjectNoticingAt(root, bindCWD, state, initHooks{}, &notice); err != nil {
+	if err := path.initProjectNoticing(state, initHooks{}, &notice); err != nil {
 		return "", 0, err
 	}
 	writeInitNotice(stderr, notice)

@@ -637,7 +637,6 @@ func TestSecurityI04UntrustedTargetRefusedBeforeWriting(t *testing.T) {
 		initProject(t, binary, project, "Trusted again")
 	})
 
-	outOfScopeFilesystemRefusal(t, binary)
 }
 
 // I05: a Git exclude rule is written only after the target is confirmed.

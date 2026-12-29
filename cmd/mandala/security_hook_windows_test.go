@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -126,7 +127,20 @@ func verifyNewBoundaryProtection(t *testing.T, root string) {
 // outOfScopeFilesystemRefusal is a no-op on Windows: the hosted runners only
 // offer fixed NTFS volumes, and mapping one to a substitute drive letter is
 // exercised by TestSecurityP12UntrustedWindowsBoundaryRejected.
-func outOfScopeFilesystemRefusal(t *testing.T, binary string) {
-	t.Helper()
-	_ = binary
+// Provision only a disposable volume on the Windows hosted CI runner.
+func TestSecurityI04UnsupportedFilesystem(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Skip("FAT32 image fixture runs on the disposable Windows CI runner")
+	}
+	binary := buildCLI(t)
+	script, err := filepath.Abs("../../.github/scripts/windows-filesystem-fixture.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script,
+		"-Binary", binary, "-Scratch", t.TempDir()).CombinedOutput(); err != nil {
+		t.Fatalf("FAT32 fixture: %v: %s", err, output)
+	} else {
+		t.Log(string(output))
+	}
 }

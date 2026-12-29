@@ -86,28 +86,28 @@ func fileOwnerUID(info os.FileInfo) (int, error) {
 func verifyStateTrust(f *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
-		return untrustedState(fmt.Errorf("cannot inspect it: %w", err))
+		return fmt.Errorf("cannot inspect it: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return untrustedState(errors.New("it is not a regular file"))
+		return errors.New("it is not a regular file")
 	}
 	uid, err := fileOwnerUID(info)
 	if err != nil {
-		return untrustedState(err)
+		return err
 	}
 	if uid != os.Geteuid() {
-		return untrustedState(fmt.Errorf("it is owned by user %d, not by the effective user", uid))
+		return fmt.Errorf("it is owned by user %d, not by the effective user", uid)
 	}
 	perm := info.Mode().Perm()
 	if perm&0o022 != 0 {
-		return untrustedState(fmt.Errorf("its mode %04o lets other users write it", perm))
+		return fmt.Errorf("its mode %04o lets other users write it", perm)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return untrustedState(errors.New("its link count cannot be determined"))
+		return errors.New("its link count cannot be determined")
 	}
 	if st.Nlink != 1 {
-		return untrustedState(fmt.Errorf("it has %d hard links", st.Nlink))
+		return fmt.Errorf("it has %d hard links", st.Nlink)
 	}
 	return verifyStateACL(f, info)
 }

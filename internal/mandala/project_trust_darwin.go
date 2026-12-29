@@ -155,10 +155,7 @@ func verifyHeldACL(f *os.File, info os.FileInfo, role trustRole) error {
 }
 
 func verifyStateACL(f *os.File, info os.FileInfo) error {
-	if err := verifyDarwinACL(f, info, false); err != nil {
-		return untrustedState(err)
-	}
-	return nil
+	return verifyDarwinACL(f, info, false)
 }
 
 func verifyDarwinACL(f *os.File, info os.FileInfo, refuseAllow bool) error {

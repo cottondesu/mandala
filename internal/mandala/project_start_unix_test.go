@@ -293,6 +293,10 @@ func TestCurrentDirectorySelectionRequiresWorkingDirectoryIdentity(t *testing.T)
 		{"status from a subdirectory", f.deep, func() (int, string, string) {
 			return runClaimingWorkingDirectory(f.deep, "status", "--json")
 		}},
+		{"relative project from an unbound base", f.decoy, func() (int, string, string) {
+			return runClaimingWorkingDirectory(f.decoy, "--project", ".", "status", "--json")
+		}},
+
 		{"clean", f.project, func() (int, string, string) {
 			return runClaimingWorkingDirectory(f.project, "clean")
 		}},

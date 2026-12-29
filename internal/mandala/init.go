@@ -37,10 +37,14 @@ func initProjectNoticing(root string, state State, hooks initHooks, notice *gitE
 // directory the process works in must be the validated one. A disagreement
 // is refused here, before the ancestor walk, the Git phase and any state.
 func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHooks, notice *gitExcludeNotice) error {
+	return initialProjectPath{path: root, bindCWD: bindCWD}.initProjectNoticing(state, hooks, notice)
+}
+
+func (path initialProjectPath) initProjectNoticing(state State, hooks initHooks, notice *gitExcludeNotice) error {
 	if err := state.Validate(); err != nil {
 		return err
 	}
-	p, err := selectCandidateProjectAt(root, bindCWD)
+	p, err := path.selectCandidate()
 	if err != nil {
 		return selectionFailure(err)
 	}
@@ -63,6 +67,11 @@ func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHoo
 	missing, err := validateInitTarget(p)
 	if err != nil {
 		return err
+	}
+	if missing {
+		if err := verifyBoundaryCreation(p.proj); err != nil {
+			return err
+		}
 	}
 	// The Git phase is bound to the selected project: it inspects the project
 	// through this handle and changes Git metadata only when that metadata is
@@ -130,6 +139,9 @@ func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHoo
 	*notice = phase
 	return nil
 }
+
+// Verify inherited policy before creating the boundary or changing Git metadata.
+var verifyBoundaryCreation = func(*os.Root) error { return nil }
 
 // createBoundary creates the state directory .mandala exclusively under the
 // held project directory, refusing to create it when the name is taken. It

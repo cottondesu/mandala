@@ -37,7 +37,7 @@ func selectProjectAt(start projectStart, override string) (*project, error) {
 		p, err := selectDiscoveredProject(start.path, start.processCWD)
 		return p, selectionFailure(err)
 	}
-	p, err := selectExactProject(projectPath(start.path, override))
+	p, err := start.exactPath(override).selectExact()
 	if isProblem(err, "E_NO_PROJECT") {
 		return nil, problem("E_NO_PROJECT", "no .mandala project found")
 	}
@@ -54,19 +54,33 @@ func projectPath(start, override string) string {
 	return path
 }
 
+type initialProjectPath struct {
+	path     string
+	bindCWD  bool
+	relative string
+}
+
+func (start projectStart) exactPath(override string) initialProjectPath {
+	switch {
+	case override == "":
+		return initialProjectPath{path: start.path, bindCWD: start.processCWD}
+	case start.processCWD && !filepath.IsAbs(override):
+		return initialProjectPath{path: start.path, bindCWD: true, relative: override}
+	default:
+		return initialProjectPath{path: projectPath(start.path, override)}
+	}
+}
+
 // selectExactProject selects the project at the exact path, state directory
 // included, for the paths that name their target: an override, and clean.
 // The project directory and its ancestors must be verifiably protected before
 // the state directory is acquired.
 func selectExactProject(path string) (*project, error) {
-	return selectExactProjectAt(path, false)
+	return initialProjectPath{path: path}.selectExact()
 }
 
-// selectExactProjectAt is selectExactProject for a path that optionally is
-// the working directory of the process, in which case it is bound to that
-// before its first observation.
-func selectExactProjectAt(path string, bindCWD bool) (*project, error) {
-	p, err := selectCandidateProjectAt(path, bindCWD)
+func (path initialProjectPath) selectExact() (*project, error) {
+	p, err := path.selectCandidate()
 	if err != nil {
 		return nil, selectionFailure(err)
 	}
@@ -85,10 +99,10 @@ func selectExactProjectAt(path string, bindCWD bool) (*project, error) {
 // project root, without its state directory, for a path that never is bound
 // to the working directory of the process.
 func selectCandidateProject(path string) (*project, error) {
-	return selectCandidateProjectAt(path, false)
+	return initialProjectPath{path: path}.selectCandidate()
 }
 
-// selectCandidateProjectAt acquires the exact directory that path names as a
+// selectCandidate acquires the exact directory that path names as a
 // project root, without its state directory: the command with an exact
 // target decides what a .mandala entry means. The path is validated and
 // resolved first; the result of that is a path and the identity of the
@@ -100,8 +114,8 @@ func selectCandidateProject(path string) (*project, error) {
 // A directory that cannot be opened as a root cannot be held, so its
 // protection cannot be verified; it is refused with E_STATE_INVALID rather
 // than decided by observation of its path.
-func selectCandidateProjectAt(path string, bindCWD bool) (*project, error) {
-	root, proj, err := openInitialDirectory(path, bindCWD)
+func (path initialProjectPath) selectCandidate() (*project, error) {
+	root, proj, err := path.open()
 	if err != nil {
 		return nil, selectionFailure(err)
 	}
@@ -192,8 +206,13 @@ func resolveProjectDirectory(path string) (string, os.FileInfo, error) {
 // A directory that cannot be opened is refused: it cannot be held, so its
 // protection cannot be verified.
 func openInitialDirectory(path string, bindCWD bool) (string, *os.Root, error) {
+	return initialProjectPath{path: path, bindCWD: bindCWD}.open()
+}
+
+func (start initialProjectPath) open() (string, *os.Root, error) {
+	path := start.path
 	var expected os.FileInfo
-	if bindCWD {
+	if start.bindCWD {
 		// Bind the process working directory before the protected walk,
 		// then compare its identity with the directory reached by that walk.
 		_, named, err := resolveProjectDirectory(path)
@@ -205,12 +224,9 @@ func openInitialDirectory(path string, bindCWD bool) (string, *os.Root, error) {
 			return "", nil, selectionFailure(err)
 		}
 	}
-	root, observed, err := observeProtectedProjectPath(path)
+	root, observed, err := observeProtectedProjectPath(path, expected, start.relative)
 	if err != nil {
 		return "", nil, err
-	}
-	if expected != nil && !os.SameFile(expected, observed) {
-		return "", nil, selectionFailure(errSelectionChanged)
 	}
 	proj, err := openObservedDirectory(root, "open project directory", "inspect project directory", observed)
 	return root, proj, err
@@ -226,7 +242,7 @@ func Clean(start, override string) error {
 // cleanAtPath is Clean for a start directory that optionally is the working
 // directory of the process; an override always is a path supplied by name.
 func cleanAtPath(start string, bindCWD bool, override string) error {
-	p, err := selectExactProjectAt(projectPath(start, override), override == "" && bindCWD)
+	p, err := (projectStart{path: start, processCWD: bindCWD}).exactPath(override).selectExact()
 	if isProblem(err, "E_NO_PROJECT") {
 		return nil
 	}
