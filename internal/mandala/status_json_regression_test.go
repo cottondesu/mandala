@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -167,14 +168,29 @@ func TestRunStatusJSONBrokenNearestBoundary(t *testing.T) {
 func TestRunStatusJSONSymlinkProject(t *testing.T) {
 	root := t.TempDir()
 	initStatusFixture(t, root)
+	statePath := filepath.Join(root, ".mandala", "state.json")
+	before := snapshotStatusFile(t, statePath)
 	link := filepath.Join(t.TempDir(), "project")
 	if err := os.Symlink(root, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	for _, args := range [][]string{{"status", "--json"}, {"--project", link, "status", "--json"}} {
 		code, out, diagnostics := runTestCommand(link, args...)
-		if code != 1 || out != oauthStatusJSON || diagnostics != "" {
-			t.Fatalf("symlink: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
+		if runtime.GOOS == "windows" {
+			if code != 2 || out != "" || !strings.HasPrefix(diagnostics, "mandala: E_STATE_INVALID: ") ||
+				!strings.HasSuffix(diagnostics, "links and reparse points are unsupported on this path\n") {
+				t.Fatalf("%v through a symlink: exit=%d stdout=%q stderr=%q", args, code, out, diagnostics)
+			}
+			continue
 		}
+		if code != 1 || out != oauthStatusJSON || diagnostics != "" {
+			t.Fatalf("%v through a symlink: exit=%d stdout=%q stderr=%q", args, code, out, diagnostics)
+		}
+	}
+	if code, out, diagnostics := runTestCommand(root, "--project", root, "status", "--json"); code != 1 || out != oauthStatusJSON || diagnostics != "" {
+		t.Fatalf("direct project: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
+	}
+	if after := snapshotStatusFile(t, statePath); after != before {
+		t.Fatal("status through a symlink changed project state")
 	}
 }
