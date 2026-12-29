@@ -18,11 +18,11 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Check out diagnostic harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c18127390b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Check out unchanged product source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c18127390b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: a06f0ad0989f7ddb73964058df08fb7717a4625b
           path: candidate
