@@ -124,9 +124,6 @@ func verifyNewBoundaryProtection(t *testing.T, root string) {
 	}
 }
 
-// outOfScopeFilesystemRefusal is a no-op on Windows: the hosted runners only
-// offer fixed NTFS volumes, and mapping one to a substitute drive letter is
-// exercised by TestSecurityP12UntrustedWindowsBoundaryRejected.
 // Provision only a disposable volume on the Windows hosted CI runner.
 func TestSecurityI04UnsupportedFilesystem(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {

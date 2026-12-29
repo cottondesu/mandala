@@ -15,6 +15,20 @@ import (
 	"testing"
 )
 
+func TestLoadRefusesWritableAncestor(t *testing.T) {
+	parent := t.TempDir()
+	root := newReproProject(t, filepath.Join(parent, "project"), "goal", "alpha")
+	before := snapshotStateFile(t, batchStatePath(root))
+	if err := os.Chmod(parent, 0777); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(root)
+	if !isProblem(err, "E_STATE_INVALID") || !strings.Contains(err.Error(), "ancestor directory") {
+		t.Fatalf("Load with a writable ancestor: %v, want an ancestor protection error", err)
+	}
+	before.requireUnchanged(t, "Load with a writable ancestor")
+}
+
 const handleStartContract = "the selection kept a handle open"
 
 // misleadingObservation answers the observation of target with the identity

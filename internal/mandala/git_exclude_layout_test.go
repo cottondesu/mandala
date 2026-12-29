@@ -709,6 +709,43 @@ func TestGitExcludeRefusesSecondLinkBeforeAppend(t *testing.T) {
 	}
 }
 
+func TestGitExcludeRollbackRemovesOnlyNewEmptyExclude(t *testing.T) {
+	for _, created := range []bool{true, false} {
+		t.Run(fmt.Sprintf("created=%t", created), func(t *testing.T) {
+			root := initFixtureRepository(t, nil)
+			path := fixtureExcludePath(t, root)
+			repository := retainFixtureRepository(t, root)
+			if err := repository.openInfo(false); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			file, err := repository.info.OpenFile("exclude", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity, err := file.Stat()
+			closeErr := file.Close()
+			if err := errors.Join(err, closeErr); err != nil {
+				t.Fatal(err)
+			}
+			change := gitExcludeChange{repository: repository, identity: identity, created: created}
+			if err := change.rollback(); err != nil {
+				t.Fatal(err)
+			}
+			after, err := repository.info.Lstat("exclude")
+			if created {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("new empty exclude survived rollback: %v", err)
+				}
+			} else if err != nil || !os.SameFile(identity, after) || after.Size() != 0 {
+				t.Fatalf("pre-existing empty exclude changed: %v", err)
+			}
+		})
+	}
+}
+
 // TestInitRollsBackWhenGitBindingChangesAfterVerification moves the Git
 // directory after the last Git probe succeeded. init must notice through its
 // retained handles, roll back through them and fail.

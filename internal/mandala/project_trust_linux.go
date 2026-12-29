@@ -128,7 +128,7 @@ func verifyPosixACL(data []byte, admitNoNamedEntry bool) error {
 		return nil
 	}
 	// Header: version (4 bytes), then 8-byte entries of tag, permission and
-	// identifier, in the native byte order.
+	// identifier, all encoded in little-endian order.
 	if len(data) < 4 || (len(data)-4)%8 != 0 || binary.LittleEndian.Uint32(data) != posixACLXattrVersion {
 		return errors.New("its POSIX ACL has an unknown form")
 	}
