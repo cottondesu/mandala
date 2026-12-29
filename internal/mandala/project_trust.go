@@ -229,7 +229,14 @@ func observeProtectedProjectPath(path string, expected os.FileInfo, relative str
 		}
 	}
 	info, err := last.root.Stat(".")
-	return last.path, info, err
+	if err != nil {
+		return "", nil, err
+	}
+	name, err := observedDirectoryName(last.root, last.path)
+	if err != nil {
+		return "", nil, untrustedDirectory(last.path, trustAncestor, err)
+	}
+	return name, info, nil
 }
 
 func splitProjectPath(path string) []string {
@@ -239,3 +246,5 @@ func splitProjectPath(path string) []string {
 }
 
 var isProjectPathReparsePoint = func(os.FileInfo) bool { return false }
+
+var observedDirectoryName = func(_ *os.Root, path string) (string, error) { return path, nil }

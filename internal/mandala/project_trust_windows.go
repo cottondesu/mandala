@@ -519,7 +519,7 @@ func windowsSecurityDescriptor(sddl string) (syscall.Handle, error) {
 		uintptr(unsafe.Pointer(text)), 1, uintptr(unsafe.Pointer(&descriptor)), 0,
 	)
 	if ok == 0 {
-		return 0, fmt.Errorf("cannot build the protection of the new state directory: %w", err)
+		return 0, fmt.Errorf("decode Windows security descriptor: %w", err)
 	}
 	return descriptor, nil
 }
@@ -601,9 +601,9 @@ func ntCreateRelative(parent *os.File, leaf string, descriptor syscall.Handle, d
 func protectedSDDL(own string, inherit bool) string {
 	flags := ""
 	if inherit {
-		flags = "OICI;"
+		flags = "OICI"
 	}
-	return "O:" + own + "D:P(A;" + flags + "FA;;;" + own + ")(A;" + flags + "FA;;;SY)(A;" + flags + "FA;;;BA)"
+	return "O:" + own + "D:P(A;" + flags + ";FA;;;" + own + ")(A;" + flags + ";FA;;;SY)(A;" + flags + ";FA;;;BA)"
 }
 
 // createWindowsBoundary creates the state directory exclusively, relative to
@@ -677,7 +677,28 @@ func createWindowsTemporaryState(dir *os.Root, name string) (*os.File, error) {
 	return ntCreateRelative(handle, name, descriptor, false, fileGenericWrite|fileReadAttributes)
 }
 
+// Use the long spelling of the object reached by the protected walk. The
+// caller compares the identity again before using this name for operations.
+func windowsObservedDirectoryName(root *os.Root, path string) (string, error) {
+	file, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	const fileNameNormalized = 0
+	name, err := finalPathName(syscall.Handle(file.Fd()), fileNameNormalized)
+	if err != nil {
+		return "", err
+	}
+	name = strings.TrimPrefix(name, `\\?\`)
+	if !filepath.IsAbs(name) || !strings.EqualFold(filepath.VolumeName(name), filepath.VolumeName(path)) {
+		return "", errSelectionChanged
+	}
+	return name, nil
+}
+
 func init() {
+	observedDirectoryName = windowsObservedDirectoryName
 	createTemporaryState = createWindowsTemporaryState
 	createBoundary = createWindowsBoundary
 	validateProjectStart = validateWindowsProjectStart

@@ -105,7 +105,7 @@ func TestSecurityP05RelativeProjectRefusedOnWindows(t *testing.T) {
 	args := []string{"--project", "project", "batch", "--file", "ops.json"}
 	requireRefusal(t, commandLabel(args), run(t, binary, other, args...), windowsRelativeRefusal("project"), "")
 	args = []string{"--project", "project", "batch", "--file", "absent.json"}
-	requireRefusal(t, commandLabel(args), run(t, binary, other, args...), "mandala: E_USAGE: ", "\n")
+	requireRefusal(t, commandLabel(args), run(t, binary, other, args...), "mandala: E_IO: inspect batch input: ", "\n")
 
 	requireUnchangedTree(t, "relative selection refusals", base, before)
 	requireNothingCreated(t, project)
@@ -145,15 +145,17 @@ func TestSecurityP12UntrustedWindowsBoundaryRejected(t *testing.T) {
 		}
 		// A principal no authority can resolve: a rule mandala cannot judge
 		// is refused rather than assumed harmless.
-		icacls(t, boundaryPath(project), "/grant", "*S-1-5-21-999-888-777-1001:RX")
-		acl := protectionSnapshot(t, boundaryPath(project))
+		const unresolvedSID = "S-1-5-21-999-888-777-1001"
+		acl := grantUnresolvedSID(t, boundaryPath(project), unresolvedSID)
 		before := snapshotTree(t, base)
 
 		args := []string{"--project", project, "init", "Goal"}
 		requireTrustRefusal(t, commandLabel(args), run(t, binary, base, args...), "state directory")
 		requireTrustRefusal(t, commandLabel([]string{"--project", project, "clean"}), run(t, binary, base, "--project", project, "clean"), "state directory")
 
-		requireSameProtection(t, boundaryPath(project), acl)
+		if after := readFixtureSDDL(t, boundaryPath(project)); after != acl {
+			t.Fatal("the refusal changed the boundary security descriptor")
+		}
 		requireUnchangedTree(t, "unresolvable principal refusals", base, before)
 	})
 

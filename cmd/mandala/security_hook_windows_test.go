@@ -22,6 +22,43 @@ func icacls(t *testing.T, args ...string) string {
 	return string(out)
 }
 
+// Add a read-only ACE by SID. icacls rejects this fixture before setting the
+// ACL because the SID cannot be looked up by name.
+func grantUnresolvedSID(t *testing.T, dir, sid string) string {
+	t.Helper()
+	const script = `
+$ErrorActionPreference = 'Stop'
+$path = $env:MANDALA_TEST_ACL_PATH
+$acl = Get-Acl -LiteralPath $path
+$sid = [System.Security.Principal.SecurityIdentifier]::new($env:MANDALA_TEST_ACL_SID)
+$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAndExecute', 'Allow')
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $path -AclObject $acl
+`
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.Env = append(os.Environ(), "MANDALA_TEST_ACL_PATH="+dir, "MANDALA_TEST_ACL_SID="+sid)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("set fixture ACL by SID: %v: %s", err, out)
+	}
+	sddl := readFixtureSDDL(t, dir)
+	if !strings.Contains(sddl, ";;;"+sid+")") {
+		t.Fatal("the boundary ACL does not contain the unresolved SID")
+	}
+	return sddl
+}
+
+func readFixtureSDDL(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		"$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath $env:MANDALA_TEST_ACL_PATH).Sddl")
+	cmd.Env = append(os.Environ(), "MANDALA_TEST_ACL_PATH="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("read fixture security descriptor: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // ownSID returns the SID of the account running the tests.
 func ownSID(t *testing.T) string {
 	t.Helper()
