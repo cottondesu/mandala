@@ -140,9 +140,9 @@ func TestInitNoticeWriteFailureKeepsPublishedState(t *testing.T) {
 }
 
 // TestInitNoticeRepeatsAfterClean pins N-04: one line per successful init
-// and no persistent state. After clean, init prints the same notice again,
-// byte for byte, and the project holds nothing but the state directory for
-// as long as the notice applies.
+// and no persistent state. After clean, which keeps the empty .mandala
+// boundary, init prints the same notice again, byte for byte, and the project
+// holds nothing but the state directory for as long as the notice applies.
 func TestInitNoticeRepeatsAfterClean(t *testing.T) {
 	requireGit(t)
 	layouts := []unverifiedLayoutCase{
@@ -181,8 +181,13 @@ func TestInitNoticeRepeatsAfterClean(t *testing.T) {
 				t.Fatalf("%s: clean: exit=%d stdout=%q stderr=%q, want exit 0 and no output",
 					layout.name, cleaned.code, cleaned.stdout, cleaned.diagnostics)
 			}
-			if after := directoryEntries(t, built.project); after != empty {
-				t.Fatalf("%s: clean left %q, want %q", layout.name, after, empty)
+			// clean removes the state file only; the empty .mandala boundary
+			// stays in place (OD-1), so the project holds nothing else.
+			if after := directoryEntries(t, built.project); after != withEntry(empty, ".mandala") {
+				t.Fatalf("%s: clean left %q, want %q", layout.name, after, withEntry(empty, ".mandala"))
+			}
+			if inner := directoryEntries(t, filepath.Join(built.project, ".mandala")); inner != "" {
+				t.Errorf("%s: .mandala holds %q after clean, want nothing", layout.name, inner)
 			}
 
 			second := runWithBuffers(t, "mandala init", built.project, "init", "goal")

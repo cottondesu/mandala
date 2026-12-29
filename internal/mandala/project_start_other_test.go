@@ -5,6 +5,7 @@ package mandala
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -12,9 +13,11 @@ import (
 // These tests hold on the platforms whose process working directory is known
 // to Mandala only as a pathname: Windows and every other build that is neither
 // Linux nor macOS. No expectation is established for the start directory
-// there, so selection answers exactly as it does for a named path. None of the
-// helpers below reports a skip: the shared tests call them, and on these
-// platforms they either run the same assertion or add no case.
+// there. Windows refuses that start and any relative --project outright, since
+// their protection cannot be proven; the remaining platforms answer as they do
+// for a named path. None of the helpers below reports a skip: the shared tests
+// call them, and on these platforms they either run the same assertion or add
+// no case.
 
 func startRefusalHandleCases() []handleOutcomeCase { return nil }
 
@@ -38,12 +41,17 @@ func workingDirectoryStartRefusal(t *testing.T, before projectHandleDescriptorRe
 }
 
 // TestPathOnlyProjectStartKeepsPlatformSelection pins the contract of the
-// command entry point on a platform without a working directory identity: the
-// start of a command given through the working directory behaves exactly as the
-// same directory given as a named path, including absence and a refusal.
+// command entry point on a platform without a working directory identity. On
+// Windows the working directory and a relative --project do not select a
+// project at all: both are refused with E_STATE_INVALID before anything is
+// opened, because their protection cannot be proven, while an absolute
+// --project behaves exactly as the same directory given as a named path,
+// including absence and a refusal. The test keeps its ID; the two selection
+// forms it used to expect to succeed are the ones the safety design refuses.
 func TestPathOnlyProjectStartKeepsPlatformSelection(t *testing.T) {
 	f := newSelectionFixture(t)
 	status := selectionOps[0]
+	windows := runtime.GOOS == "windows"
 
 	if expectation, err := validatedProjectIdentity(nil, true); err != nil || expectation != nil {
 		t.Fatalf("validatedProjectIdentity established an expectation on a platform without a working directory identity: %v, %v", expectation, err)
@@ -52,6 +60,11 @@ func TestPathOnlyProjectStartKeepsPlatformSelection(t *testing.T) {
 	t.Run("current directory", func(t *testing.T) {
 		t.Chdir(f.project)
 		code, out, diagnostics := runFromWorkingDirectory("status", "--json")
+		if windows {
+			requireStateRefusal(t, "status from the working directory", code, out, diagnostics,
+				"mandala: E_STATE_INVALID: selecting a project from the working directory is not supported on Windows; pass --project C:\\path\\to\\project\n")
+			return
+		}
 		wantCode, wantOut, wantDiagnostics := status.run(t, f.project, nil)
 		requireSameCommandAnswer(t, "status from the working directory", code, out, diagnostics, wantCode, wantOut, wantDiagnostics)
 	})
@@ -59,6 +72,11 @@ func TestPathOnlyProjectStartKeepsPlatformSelection(t *testing.T) {
 	t.Run("relative override", func(t *testing.T) {
 		t.Chdir(f.base)
 		code, out, diagnostics := runFromWorkingDirectory("--project", "project", "status", "--json")
+		if windows {
+			requireStateRefusal(t, "status with a relative --project from the working directory", code, out, diagnostics,
+				"mandala: E_STATE_INVALID: --project \"project\" must be a fully qualified local drive path such as C:\\path\\to\\project on Windows\n")
+			return
+		}
 		wantCode, wantOut, wantDiagnostics := status.run(t, f.project, nil)
 		requireSameCommandAnswer(t, "status with a relative --project from the working directory", code, out, diagnostics, wantCode, wantOut, wantDiagnostics)
 	})
@@ -71,7 +89,14 @@ func TestPathOnlyProjectStartKeepsPlatformSelection(t *testing.T) {
 	})
 
 	t.Run("absent boundary", func(t *testing.T) {
-		t.Chdir(handleEmptyDirectory(t, f, "empty"))
+		empty := handleEmptyDirectory(t, f, "empty")
+		if windows {
+			t.Chdir(f.base)
+			code, out, diagnostics := runFromWorkingDirectory("--project", empty, "status", "--json")
+			requireStateRefusal(t, "no project in an explicitly named empty directory", code, out, diagnostics, noProjectDiagnostic)
+			return
+		}
+		t.Chdir(empty)
 		code, out, diagnostics := runFromWorkingDirectory("status", "--json")
 		requireStateRefusal(t, "no project above an empty working directory", code, out, diagnostics, noProjectDiagnostic)
 	})
@@ -81,11 +106,22 @@ func TestPathOnlyProjectStartKeepsPlatformSelection(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(invalid, ".mandala"), []byte("not a directory"), 0600); err != nil {
 			t.Fatal(err)
 		}
+		if windows {
+			t.Chdir(f.base)
+			code, out, diagnostics := runFromWorkingDirectory("--project", invalid, "status", "--json")
+			requireInvalidBoundaryRefusal(t, code, out, diagnostics)
+			return
+		}
 		t.Chdir(invalid)
 		code, out, diagnostics := runFromWorkingDirectory("status", "--json")
-		const prefix = "mandala: E_STATE_INVALID: "
-		if code != 2 || out != "" || !strings.HasPrefix(diagnostics, prefix) {
-			t.Fatalf("an invalid boundary is refused with the selection diagnostic: code %d, stdout %q, diagnostics %q", code, out, diagnostics)
-		}
+		requireInvalidBoundaryRefusal(t, code, out, diagnostics)
 	})
+}
+
+func requireInvalidBoundaryRefusal(t *testing.T, code int, out, diagnostics string) {
+	t.Helper()
+	const prefix = "mandala: E_STATE_INVALID: "
+	if code != 2 || out != "" || !strings.HasPrefix(diagnostics, prefix) {
+		t.Fatalf("an invalid boundary is refused with the selection diagnostic: code %d, stdout %q, diagnostics %q", code, out, diagnostics)
+	}
 }

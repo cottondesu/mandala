@@ -202,6 +202,11 @@ func executeBatch(args []string, start projectStart, project string, stdin io.Re
 	if err != nil {
 		return "", 0, err
 	}
+	// The batch input is judged first; then the platform judges whether the
+	// project selection can be verified at all, before any project is opened.
+	if err := validateProjectStart(start, project); err != nil {
+		return "", 0, err
+	}
 	p, err := selectProjectAt(start, project)
 	if err != nil {
 		return "", 0, err

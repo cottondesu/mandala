@@ -51,6 +51,14 @@ var openStateFile = func(dir *os.Root) (*os.File, error) {
 	return openRootedNoBlock(dir, "state.json")
 }
 
+// createTemporaryState creates the exclusive temporary file the state is
+// written to before publication. Windows replaces it with a native creation
+// that names the owner and protection explicitly, so that the published state
+// is owned by the effective user whatever the token's default owner is.
+var createTemporaryState = func(dir *os.Root, name string) (*os.File, error) {
+	return dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+}
+
 func loadFromDirectory(dir *os.Root) (State, error) {
 	info, err := dir.Lstat("state.json")
 	if errors.Is(err, os.ErrNotExist) {
@@ -76,6 +84,11 @@ func loadFromDirectory(dir *os.Root) (State, error) {
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return State{}, problem("E_STATE_INVALID", "state.json changed while opening")
+	}
+	// The state is trusted only when the handle it was opened by proves
+	// that no other principal owns, links or can write it.
+	if err := verifyHeldState(f); err != nil {
+		return State{}, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateBytes+1))
 	if err != nil {
@@ -214,6 +227,13 @@ func (p *project) openStateDirectory(entry os.FileInfo) error {
 		dir.Close()
 		return problem("E_STATE_INVALID", "project directory changed while opening")
 	}
+	// From here on the held root is the identity of the state directory, and
+	// its protection is verified through that root before anything in it is
+	// read or written.
+	if err := verifyHeldDirectory(dir, trustBoundary); err != nil {
+		dir.Close()
+		return err
+	}
 	p.dir = dir
 	return nil
 }
@@ -320,7 +340,7 @@ func writeState(dir *os.Root, s State, init *initHooks) error {
 		return fmt.Errorf("inspect state before init: %w", err)
 	}
 	name := ".state-" + rand.Text()
-	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := createTemporaryState(dir, name)
 	if err != nil {
 		return fmt.Errorf("create temporary state: %w", err)
 	}
@@ -345,6 +365,9 @@ func writeState(dir *os.Root, s State, init *initHooks) error {
 		}
 		f.Close()
 	}()
+	if err := verifyHeldState(f); err != nil {
+		return err
+	}
 	if _, err := f.Write(data); err != nil {
 		return fmt.Errorf("write temporary state: %w", err)
 	}

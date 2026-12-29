@@ -127,6 +127,10 @@ func TestCleanPreservesUnrelatedFileAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestCleanRemovesEmptyOwnedDirectory keeps its ID from the earlier contract,
+// under which clean removed an empty .mandala. clean now removes only the
+// verified state file and keeps the empty boundary in place (OD-1), so the
+// directory remains and holds nothing.
 func TestCleanRemovesEmptyOwnedDirectory(t *testing.T) {
 	root := t.TempDir()
 	s, _ := NewState("goal")
@@ -136,8 +140,9 @@ func TestCleanRemovesEmptyOwnedDirectory(t *testing.T) {
 	if err := Clean(root, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".mandala")); !os.IsNotExist(err) {
-		t.Fatalf("empty directory remains: %v", err)
+	entries, err := os.ReadDir(filepath.Join(root, ".mandala"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("kept boundary entries = %v, err = %v", entries, err)
 	}
 }
 

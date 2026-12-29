@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,20 @@ var selectionPaths = []selectionPath{
 		link := selectionSymlink(t, f, f.project)
 		return f.base, []string{"--project", link}
 	}},
+}
+
+// operationalSelectionPaths exercises every accepted way to name a project.
+func operationalSelectionPaths(paths []selectionPath) []selectionPath {
+	if runtime.GOOS != "windows" {
+		return paths
+	}
+	var accepted []selectionPath
+	for _, path := range paths {
+		if path.name != "symlinked start" && path.name != "symlinked override" {
+			accepted = append(accepted, path)
+		}
+	}
+	return accepted
 }
 
 // selectionSymlink creates a symlink to target below base and skips the test
@@ -300,7 +315,7 @@ func swapStateForDecoy(swap *stateFixtureSwap, f selectionFixture, stage string)
 func TestSelectionMatrixOperatesOnSelectedProject(t *testing.T) {
 	const contract = "an operation did not act on the selected project alone"
 	for _, op := range selectionOps {
-		for _, path := range selectionPaths {
+		for _, path := range operationalSelectionPaths(selectionPaths) {
 			t.Run(op.name+" / "+path.name, func(t *testing.T) {
 				f := newSelectionFixture(t)
 				start, args := path.locate(t, f)
@@ -322,7 +337,7 @@ func TestSelectionMatrixOperatesOnSelectedProject(t *testing.T) {
 func TestSelectionRefusesProjectSwappedBeforeFirstRetainedOpen(t *testing.T) {
 	const contract = "selection retained a project other than the one it observed"
 	for _, op := range selectionOps {
-		for _, path := range selectionPaths {
+		for _, path := range operationalSelectionPaths(selectionPaths) {
 			t.Run(op.name+" / "+path.name, func(t *testing.T) {
 				f := newSelectionFixture(t)
 				start, args := path.locate(t, f)
@@ -374,7 +389,7 @@ func TestSelectionRefusesProjectSwappedBeforeFirstRetainedOpen(t *testing.T) {
 func TestSelectionRefusesStateDirectorySwappedBeforeFirstRetainedOpen(t *testing.T) {
 	const contract = "selection retained a state directory other than the .mandala entry it observed"
 	for _, op := range selectionOps {
-		for _, path := range selectionPaths {
+		for _, path := range operationalSelectionPaths(selectionPaths) {
 			t.Run(op.name+" / "+path.name, func(t *testing.T) {
 				f := newSelectionFixture(t)
 				start, args := path.locate(t, f)
@@ -429,7 +444,7 @@ func TestDiscoveryRefusesStartDirectorySwappedBeforeItsParentOpens(t *testing.T)
 	ops := []selectionOp{selectionOps[0], selectionOps[3]}         // status, add
 	paths := []selectionPath{selectionPaths[1], selectionPaths[5]} // subdirectory, symlinked start
 	for _, op := range ops {
-		for _, path := range paths {
+		for _, path := range operationalSelectionPaths(paths) {
 			for _, swapped := range []string{"start directory", "intermediate ancestor"} {
 				t.Run(op.name+" / "+path.name+" / "+swapped, func(t *testing.T) {
 					f := newSelectionFixture(t)
@@ -489,7 +504,7 @@ func TestDiscoveryFollowsALinkedEntryThatLeadsToTheHeldDirectory(t *testing.T) {
 	ops := []selectionOp{selectionOps[0], selectionOps[3]}         // status, add
 	paths := []selectionPath{selectionPaths[1], selectionPaths[5]} // subdirectory, symlinked start
 	for _, op := range ops {
-		for _, path := range paths {
+		for _, path := range operationalSelectionPaths(paths) {
 			t.Run(op.name+" / "+path.name, func(t *testing.T) {
 				f := newSelectionFixture(t)
 				requireSymlinks(t, f.base)
@@ -614,11 +629,31 @@ func TestSelectionStopsAtInvalidNearestBoundary(t *testing.T) {
 	}
 }
 
-// TestDiscoveryCrossesSearchOnlyAncestor keeps the search-only support: an
-// ancestor that can only be searched is crossed by observation, and the
-// project above it is still found and used.
+// searchOnlyOpenFailure returns the diagnostic of the refusal at a directory
+// that can only be searched: it cannot be opened, so it cannot be held and
+// verified, and no operation goes through or into it. The open error in the
+// message is the platform's own.
+func searchOnlyOpenFailure(t *testing.T, contract, dir string) string {
+	t.Helper()
+	resolved, err := canonicalDirectory(dir)
+	if err != nil {
+		t.Fatalf("%s: resolve %s: %v", contract, dir, err)
+	}
+	_, openErr := os.OpenRoot(resolved)
+	if !errors.Is(openErr, fs.ErrPermission) {
+		t.Fatalf("%s: OpenRoot of the search-only directory returned %v", contract, openErr)
+	}
+	return "mandala: E_STATE_INVALID: " + resolved + " cannot be held for verification: " + openErr.Error() + "\n"
+}
+
+// TestDiscoveryCrossesSearchOnlyAncestor keeps its ID from the earlier
+// contract, under which discovery crossed an ancestor that can only be
+// searched by observing it. The safety design requires every level of the
+// search to be held and verified, and a directory that cannot be opened
+// cannot be verified, so the search is refused at such an ancestor and the
+// project above it is neither found nor changed.
 func TestDiscoveryCrossesSearchOnlyAncestor(t *testing.T) {
-	const contract = "discovery did not cross an ancestor that can only be searched"
+	const contract = "discovery did not refuse at an ancestor that can only be searched"
 	requireSearchOnly(t, t.TempDir())
 	status, add := selectionOps[0], selectionOps[3]
 	for _, start := range []string{"below the ancestor", "at the ancestor"} {
@@ -634,20 +669,22 @@ func TestDiscoveryCrossesSearchOnlyAncestor(t *testing.T) {
 			if start == "at the ancestor" {
 				from = locked
 			}
-			f := selectionFixture{base: base, project: base, deep: from}
-			code, out, diagnostics := status.run(t, from, nil)
-			status.verify(t, contract, f, before, from, nil, code, out, diagnostics)
-			code, out, diagnostics = add.run(t, from, nil)
-			add.verify(t, contract, f, before, from, nil, code, out, diagnostics)
+			want := searchOnlyOpenFailure(t, contract, locked)
+			for _, op := range []selectionOp{status, add} {
+				code, out, diagnostics := op.run(t, from, nil)
+				requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
+			}
+			before.requireUnchanged(t, contract)
 		})
 	}
 	workingDirectorySearchOnlyAncestor(t)
 }
 
-// TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure pins that a directory
-// that can only be searched is never taken as the project, even when it
-// holds a valid boundary: the state needs an operational root, and the
-// ordinary open failure stands.
+// TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure keeps its ID from the
+// earlier contract, under which a directory that can only be searched was
+// never taken as the project and the ordinary open failure stood. Such a
+// directory is now refused before it is taken as the project, and the
+// boundary it holds is neither read nor changed.
 func TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure(t *testing.T) {
 	const contract = "discovery took a directory it can only search as the project"
 	locked, err := canonicalDirectory(newReproProject(t, filepath.Join(t.TempDir(), "locked"), "goal A", "alpha"))
@@ -656,12 +693,7 @@ func TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure(t *testing.T) {
 	}
 	before := snapshotStateFile(t, batchStatePath(locked))
 	requireSearchOnly(t, locked)
-	_, openErr := os.OpenRoot(locked)
-	if !errors.Is(openErr, fs.ErrPermission) {
-		t.Fatalf("%s: OpenRoot of the search-only directory returned %v", contract, openErr)
-	}
-	// The diagnostic names the resolved path, as the ordinary open failure does.
-	want := "mandala: E_IO: open project directory: " + openErr.Error() + "\n"
+	want := searchOnlyOpenFailure(t, contract, locked)
 	for _, op := range []selectionOp{selectionOps[0], selectionOps[3], selectionOps[8]} {
 		code, out, diagnostics := op.run(t, locked, nil)
 		requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
@@ -673,9 +705,10 @@ func TestSearchOnlyDirectoryWithBoundaryKeepsOpenFailure(t *testing.T) {
 
 // TestSearchOnlyAncestorRejectsALinkedBoundary keeps the no-follow rule of
 // the boundary entry where the entry is observed by path: a search-only
-// ancestor whose .mandala entry is a link to a directory is an invalid
-// nearest boundary, as it is in a readable directory, and the project the
-// link leads to is neither selected nor changed.
+// ancestor whose .mandala entry is a link to a directory is not crossed, and
+// the project the link leads to is neither selected nor changed. Under the
+// safety design the ancestor is refused at its open, before its entry is
+// examined; the linked project stays untouched as before.
 func TestSearchOnlyAncestorRejectsALinkedBoundary(t *testing.T) {
 	const contract = "discovery followed a linked .mandala entry of a search-only ancestor"
 	requireSearchOnly(t, t.TempDir())
@@ -702,7 +735,7 @@ func TestSearchOnlyAncestorRejectsALinkedBoundary(t *testing.T) {
 	before := snapshotStateFile(t, filepath.Join(aside, "state.json"))
 	foreignBefore := snapshotStateFile(t, batchStatePath(elsewhere))
 	requireSearchOnly(t, locked)
-	want := "mandala: E_STATE_INVALID: \"" + filepath.Join(locked, ".mandala") + "\" is not a regular directory\n"
+	want := searchOnlyOpenFailure(t, contract, locked)
 	for _, op := range []selectionOp{selectionOps[0], selectionOps[3]} {
 		code, out, diagnostics := op.run(t, start, nil)
 		requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
@@ -712,11 +745,12 @@ func TestSearchOnlyAncestorRejectsALinkedBoundary(t *testing.T) {
 	foreignBefore.requireUnchanged(t, contract+"; the linked project was changed")
 }
 
-// A search-only directory that holds a valid boundary needs an operational
-// root, and the root the seam opens must be the directory the search observed.
-// The swap below moves the observed boundary into another directory and that
-// directory under the observed path, so that the boundary alone would still
-// confirm: only the comparison with the observed directory refuses it.
+// TestSearchOnlyDirectoryWithBoundaryRefusesTheDirectorySwappedBeforeItsOpen
+// keeps its ID from the earlier contract, under which a search-only directory
+// holding a boundary was compared with its observation when the seam opened
+// it as the project. Such a directory is now refused at its first open, so
+// the swap can no longer be reached: the open that would take it as the
+// project never happens, and neither state is touched.
 func TestSearchOnlyDirectoryWithBoundaryRefusesTheDirectorySwappedBeforeItsOpen(t *testing.T) {
 	const contract = "discovery took another directory for a search-only project"
 	for _, op := range []selectionOp{selectionOps[0], selectionOps[3]} {
@@ -737,57 +771,26 @@ func TestSearchOnlyDirectoryWithBoundaryRefusesTheDirectorySwappedBeforeItsOpen(
 			before := snapshotStateFile(t, batchStatePath(locked))
 			foreign := snapshotStateFile(t, batchStatePath(impostor))
 			requireSearchOnly(t, locked)
-			movedDirectory := filepath.Join(base, "locked-moved")
-			observedBoundary := filepath.Join(base, "boundary-observed")
-			foreignBoundary := filepath.Join(base, "boundary-foreign")
+			want := searchOnlyOpenFailure(t, contract, locked)
 			opens := 0
-			attempt := withSelectionSwap(t, func(parent *os.Root, name string) bool {
-				if parent != nil || name != locked {
-					return false
+			withSelectionSwap(t, func(parent *os.Root, name string) bool {
+				if parent != nil && filepath.Join(parent.Name(), name) == locked {
+					opens++
 				}
-				// The first open of the search-only directory is the one that
-				// finds it search-only; the swap belongs to the open that
-				// takes it as the project.
-				opens++
-				return opens == 2
-			}, func(swap *stateFixtureSwap) error {
-				// The search-only permission served its purpose once the level
-				// was recorded; the fixture identifies what it moves by
-				// reading it.
-				if err := os.Chmod(locked, 0700); err != nil {
-					return err
-				}
-				steps := [][2]string{
-					{filepath.Join(locked, ".mandala"), observedBoundary},
-					{filepath.Join(impostor, ".mandala"), foreignBoundary},
-					{observedBoundary, filepath.Join(impostor, ".mandala")},
-				}
-				for _, step := range steps {
-					if performed, err := swap.move(step[0], step[1]); !performed {
-						return err
-					}
-				}
-				if performed, err := swap.move(locked, movedDirectory); !performed {
-					return err
-				}
-				return swap.replace(impostor, locked)
+				return false
+			}, func(*stateFixtureSwap) error {
+				t.Error("the swap ran although a search-only directory is refused at its open")
+				return nil
 			})
 			code, out, diagnostics := op.run(t, start, nil)
-			if !attempt.requirePerformed(t, contract, func() {
-				requireStateRefusal(t, contract, code, out, diagnostics, selectionDiagnostic)
-				before.requireUnchanged(t, contract)
-				foreign.requireUnchanged(t, contract)
-			}) {
-				return
+			if opens != 1 {
+				t.Errorf("%s: the search-only directory was opened %d time(s), want exactly its refused open", contract, opens)
 			}
-			requireStateRefusal(t, contract, code, out, diagnostics, selectionDiagnostic)
-			// The observed boundary now sits inside the other directory, which
-			// sits under the observed path. Its state was not read or written
-			// as the selected project's, and the other state was not touched.
+			requireStateRefusal(t, contract, code, out, diagnostics, want)
+			// The observed state was not read or written as the selected
+			// project's, and the other state was not touched.
 			before.requireUnchanged(t, contract)
-			foreignMoved := foreign
-			foreignMoved.path = filepath.Join(foreignBoundary, "state.json")
-			foreignMoved.requireUnchanged(t, contract)
+			foreign.requireUnchanged(t, contract)
 		})
 	}
 }
@@ -834,29 +837,29 @@ func failingObservation(_ *testing.T, _ string) observationInterposer {
 	}
 }
 
-// TestDiscoveryRefusesUnconfirmedSearchOnlyAncestor exercises the hybrid
-// refusal: an ancestor that can only be searched is compared by observation,
-// and only a failed observation or a mismatch refuses. Each variant breaks
-// one observation of the walk from a start directory below the search-only
-// ancestor.
+// TestDiscoveryRefusesUnconfirmedSearchOnlyAncestor keeps its ID from the
+// earlier contract, under which a search-only ancestor was compared by
+// observation and a failed or mismatched re-observation refused the search.
+// Such an ancestor is now refused at its open, before it could be observed a
+// second time: each variant's replaced observation never happens, the
+// operations refuse, and neither project is touched.
 func TestDiscoveryRefusesUnconfirmedSearchOnlyAncestor(t *testing.T) {
 	const contract = "discovery relied on a search-only ancestor it could not confirm"
 	requireSearchOnly(t, t.TempDir())
 	status, add := selectionOps[0], selectionOps[3]
 	variants := []struct {
 		name string
-		// observed is the directory whose nth observation (1-based) is
+		// observed is the directory whose nth observation (1-based) would be
 		// replaced by the interposer that build returns.
 		observed func(locked, start string) string
 		nth      int
 		build    func(t *testing.T, other string) observationInterposer
-		want     string
 	}{
-		{name: "named child is another directory", nth: 2, build: observeOtherDirectory, want: selectionDiagnostic,
+		{name: "named child is another directory", nth: 2, build: observeOtherDirectory,
 			observed: func(_, start string) string { return start }},
-		{name: "ancestor is another directory at its second observation", nth: 2, build: observeOtherDirectory, want: selectionDiagnostic,
+		{name: "ancestor is another directory at its second observation", nth: 2, build: observeOtherDirectory,
 			observed: func(locked, _ string) string { return locked }},
-		{name: "observation fails", nth: 2, build: failingObservation, want: "mandala: E_IO: inspect project directory: observation refused\n",
+		{name: "observation fails", nth: 2, build: failingObservation,
 			observed: func(_, start string) string { return start }},
 	}
 	for _, variant := range variants {
@@ -871,6 +874,7 @@ func TestDiscoveryRefusesUnconfirmedSearchOnlyAncestor(t *testing.T) {
 			other := newReproProject(t, filepath.Join(t.TempDir(), "other"), "goal B", "decoy-cell")
 			otherBefore := snapshotStateFile(t, batchStatePath(other))
 			requireSearchOnly(t, locked)
+			want := searchOnlyOpenFailure(t, contract, locked)
 			// Selection observes canonical paths; the start may be behind a
 			// symlinked system temporary directory.
 			target, err := canonicalDirectory(variant.observed(locked, start))
@@ -890,32 +894,31 @@ func TestDiscoveryRefusesUnconfirmedSearchOnlyAncestor(t *testing.T) {
 				return replace(path, observation, err)
 			})
 			for _, op := range []selectionOp{status, add} {
-				// Each operation gets its own replaced observation.
 				seen = 0
 				code, out, diagnostics := runStateReproBounded(t, contract, func() (int, string, string) {
 					return op.run(t, start, nil)
 				})
-				if seen < variant.nth {
-					t.Fatalf("%s: %s: %s was observed %d time(s); the replaced observation never happened", contract, op.name, target, seen)
+				if seen >= variant.nth {
+					t.Fatalf("%s: %s: %s was observed %d time(s); the search-only ancestor must be refused before its re-observation", contract, op.name, target, seen)
 				}
-				requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, variant.want)
-				before.requireUnchanged(t, contract+"; "+op.name+" wrote through an unconfirmed ancestor")
+				requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
+				before.requireUnchanged(t, contract+"; "+op.name+" wrote through an unheld ancestor")
 				otherBefore.requireUnchanged(t, contract+"; "+op.name+" wrote another project")
 			}
 		})
 	}
 }
 
-// TestSearchOnlyExactTargetKeepsPresenceDecision is the MINOR-B control: an
-// exact target that can only be searched decides about its .mandala entry by
-// observation alone. Ordinary absence keeps the absence contract of each
-// command, an invalid entry keeps the invalid-boundary refusal, and a valid
-// boundary still needs an operational root.
+// TestSearchOnlyExactTargetKeepsPresenceDecision keeps its ID from the earlier
+// contract, under which an exact target that could only be searched decided
+// about its .mandala entry by observation alone. Such a target cannot be held
+// and verified, so every command now refuses it with E_STATE_INVALID, whether
+// it holds nothing, an invalid entry or a valid boundary, and nothing in it is
+// changed.
 func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
-	const contract = "an exact target that can only be searched lost its presence decision"
+	const contract = "an exact target that can only be searched was not refused"
 	requireSearchOnly(t, t.TempDir())
-	status, add, clean := selectionOps[0], selectionOps[3], selectionOps[8]
-	noProject := "mandala: E_NO_PROJECT: no .mandala project found\n"
+	ops := []selectionOp{selectionOps[0], selectionOps[3], selectionOps[8]}
 
 	t.Run("ordinary absence", func(t *testing.T) {
 		base := t.TempDir()
@@ -924,20 +927,19 @@ func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireSearchOnly(t, locked)
-		for _, op := range []selectionOp{status, add} {
+		want := searchOnlyOpenFailure(t, contract, locked)
+		for _, op := range ops {
 			code, out, diagnostics := op.run(t, base, []string{"--project", "locked"})
-			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, noProject)
+			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 		}
-		code, out, diagnostics := clean.run(t, base, []string{"--project", "locked"})
-		requireCleanAtOrigin(t, contract, locked, code, out, diagnostics)
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 		unlockSearchOnly(t, locked)
 		requireDirEntries(t, contract, locked, nil)
 	})
 
 	// The entry is observed without following it: a link to a directory
-	// is an invalid boundary, as the rooted observation of a readable
-	// directory reports it, not a valid boundary behind an open failure.
+	// is not a boundary behind the refusal, as it is not in a readable
+	// directory.
 	for _, variant := range []string{"regular file", "symbolic link to a directory"} {
 		t.Run("invalid boundary / "+variant, func(t *testing.T) {
 			base := t.TempDir()
@@ -956,16 +958,12 @@ func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
 				}
 			}
 			requireSearchOnly(t, locked)
-			resolved, err := canonicalDirectory(locked)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "mandala: E_STATE_INVALID: \"" + filepath.Join(resolved, ".mandala") + "\" is not a regular directory\n"
-			for _, op := range []selectionOp{status, add, clean} {
+			want := searchOnlyOpenFailure(t, contract, locked)
+			for _, op := range ops {
 				code, out, diagnostics := op.run(t, base, []string{"--project", "locked"})
 				requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 			}
-			requireLoadOpenFailure(t, contract, locked)
+			requireLoadRefused(t, contract, locked)
 		})
 	}
 
@@ -977,16 +975,12 @@ func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
 		}
 		before := snapshotStateFile(t, batchStatePath(locked))
 		requireSearchOnly(t, locked)
-		_, openErr := os.OpenRoot(locked)
-		if !errors.Is(openErr, fs.ErrPermission) {
-			t.Fatalf("%s: OpenRoot of the search-only directory returned %v", contract, openErr)
-		}
-		want := "mandala: E_IO: open project directory: " + openErr.Error() + "\n"
-		for _, op := range []selectionOp{status, add, clean} {
+		want := searchOnlyOpenFailure(t, contract, locked)
+		for _, op := range ops {
 			code, out, diagnostics := op.run(t, base, []string{"--project", filepath.Join(base, "locked")})
 			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 		}
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 		before.requireUnchanged(t, contract)
 		unlockSearchOnly(t, locked)
 		requireOnlyStateFile(t, locked)
@@ -994,14 +988,14 @@ func TestSearchOnlyExactTargetKeepsPresenceDecision(t *testing.T) {
 	workingDirectorySearchOnlyExactTarget(t)
 }
 
-// requireLoadOpenFailure pins that Load, which needs an operational root,
-// keeps the ordinary open failure for a directory that can only be searched,
-// whatever its .mandala entry means: no absence or boundary classification.
-func requireLoadOpenFailure(t *testing.T, contract, locked string) {
+// requireLoadRefused pins that Load, which needs an operational root, refuses
+// a directory that can only be searched with E_STATE_INVALID, whatever its
+// .mandala entry means: no absence or boundary classification.
+func requireLoadRefused(t *testing.T, contract, locked string) {
 	t.Helper()
 	_, err := loadStateReproBounded(t, contract, locked)
-	if err == nil || isProblem(err, "E_NO_PROJECT") || isProblem(err, "E_STATE_INVALID") {
-		t.Errorf("%s: Load of the search-only directory returned err %v", contract, err)
+	if !isProblem(err, "E_STATE_INVALID") {
+		t.Errorf("%s: Load of the search-only directory returned err %v, want E_STATE_INVALID", contract, err)
 	}
 }
 

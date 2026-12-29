@@ -357,10 +357,10 @@ type handleOutcomeCase struct {
 
 // TestProjectHandlesReleasedAfterEverySelectionOutcome runs one command per
 // outcome of selection and requires every root and observation it acquired
-// to be released: on success, on ordinary absence, through a search-only
-// ancestor, at an invalid boundary, after a project or a state directory
-// that changed, when a .mandala appears during init, and when the state
-// directory cannot be acquired.
+// to be released: on success, on ordinary absence, at the refusal of a
+// search-only ancestor, at an invalid boundary, after a project or a state
+// directory that changed, when a .mandala appears during init, and when the
+// state directory cannot be acquired.
 func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 	const contract = "the selection kept a handle open"
 	const noProject = "mandala: E_NO_PROJECT: no .mandala project found\n"
@@ -404,7 +404,7 @@ func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 				verify: func(t *testing.T, result handleResult) {
 					t.Helper()
 					handleNoError(contract, "clean")(t, result)
-					requireAbsent(t, contract, filepath.Join(f.project, ".mandala"))
+					requireEmptyBoundary(t, contract, f.project)
 				},
 				minRoots:        2,
 				minObservations: 1,
@@ -504,6 +504,8 @@ func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 			}
 		}},
 		{"search transition through a search-only ancestor", func(t *testing.T, f selectionFixture) handleCase {
+			// An ancestor that cannot be opened cannot be verified, so the
+			// search is refused at it instead of crossing it by pathname.
 			locked := filepath.Join(f.project, "nested", "locked")
 			if err := os.Mkdir(locked, 0700); err != nil {
 				t.Fatal(err)
@@ -511,9 +513,9 @@ func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 			requireSearchOnly(t, locked)
 			return handleCase{
 				run:             func() handleResult { return handleCLI(locked, "status", "--json") },
-				verify:          handleRead(contract, `"goal A"`),
-				minRoots:        3,
-				minObservations: 2,
+				verify:          handleDiagnosticPrefix(contract, searchOnlyRefusal(t, locked)),
+				minRoots:        1,
+				minObservations: 0,
 			}
 		}},
 		{"search transition refuses an unconfirmed ancestor", func(t *testing.T, f selectionFixture) handleCase {
@@ -523,11 +525,11 @@ func TestProjectHandlesReleasedAfterEverySelectionOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireSearchOnly(t, locked)
-			replaceNthObservation(t, canonicalPath(t, locked), 2, f.decoy)
 			return handleCase{
 				run:             func() handleResult { return handleCLI(start, "status", "--json") },
-				verify:          handleRefusal(contract, 2, selectionDiagnostic),
-				minObservations: 3,
+				verify:          handleDiagnosticPrefix(contract, searchOnlyRefusal(t, locked)),
+				minRoots:        1,
+				minObservations: 0,
 			}
 		}},
 		{"project identity mismatch", func(t *testing.T, f selectionFixture) handleCase {

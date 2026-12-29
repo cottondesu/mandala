@@ -63,13 +63,13 @@ const integrationBatchJSONResult = `{"batch_result_version":1,"dry_run":false,"c
 func TestCLIBatchApply(t *testing.T) {
 	binary := buildCLI(t)
 	root := t.TempDir()
-	if code, _, diagnostics := invokeCLI(t, binary, root, "init", "goal"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "init", "goal"); code != 0 {
 		t.Fatal(diagnostics)
 	}
 	ops := writeIntegrationBatchFile(t, integrationBatchInput)
 
 	// Absolute input file path outside the project directory.
-	code, out, diagnostics := invokeCLI(t, binary, root, "batch", "--file", ops)
+	code, out, diagnostics := invokeProjectCLI(t, binary, root, "batch", "--file", ops)
 	if code != 0 || out != "" || diagnostics != "" {
 		t.Fatalf("apply: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
@@ -87,7 +87,7 @@ func TestCLIBatchApply(t *testing.T) {
 	// Semantic no-op via canceling marks: silent, no exit 1.
 	noop := writeIntegrationBatchFile(t, `{"batch_version":1,"operations":[`+
 		`{"op":"mark","id":"tests","status":"done"},{"op":"mark","id":"tests","status":"open"}]}`)
-	code, out, diagnostics = invokeCLI(t, binary, root, "batch", "--file", noop)
+	code, out, diagnostics = invokeProjectCLI(t, binary, root, "batch", "--file", noop)
 	if code != 0 || out != "" || diagnostics != "" {
 		t.Fatalf("no-op apply: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
@@ -96,11 +96,11 @@ func TestCLIBatchApply(t *testing.T) {
 func TestCLIBatchFreshProjectJSONResult(t *testing.T) {
 	binary := buildCLI(t)
 	root := t.TempDir()
-	if code, _, diagnostics := invokeCLI(t, binary, root, "init", "goal"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "init", "goal"); code != 0 {
 		t.Fatal(diagnostics)
 	}
 	ops := writeIntegrationBatchFile(t, integrationBatchInput)
-	code, out, diagnostics := invokeCLI(t, binary, root, "batch", "--file", ops, "--json")
+	code, out, diagnostics := invokeProjectCLI(t, binary, root, "batch", "--file", ops, "--json")
 	if code != 0 || diagnostics != "" || out != integrationBatchJSONResult {
 		t.Fatalf("apply JSON: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
@@ -109,10 +109,10 @@ func TestCLIBatchFreshProjectJSONResult(t *testing.T) {
 func TestCLIBatchStdin(t *testing.T) {
 	binary := buildCLI(t)
 	root := t.TempDir()
-	if code, _, diagnostics := invokeCLI(t, binary, root, "init", "goal"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "init", "goal"); code != 0 {
 		t.Fatal(diagnostics)
 	}
-	code, out, diagnostics := invokeCLIStdin(t, binary, root, integrationBatchInput, "batch", "--file", "-", "--dry-run")
+	code, out, diagnostics := invokeProjectCLIStdin(t, binary, root, integrationBatchInput, "batch", "--file", "-", "--dry-run")
 	if code != 0 || diagnostics != "" {
 		t.Fatalf("stdin dry-run: exit=%d stderr=%q", code, diagnostics)
 	}
@@ -129,7 +129,7 @@ func TestCLIBatchStdin(t *testing.T) {
 func TestCLIBatchProjectOverrideAndRelativeFile(t *testing.T) {
 	binary := buildCLI(t)
 	root := t.TempDir()
-	if code, _, diagnostics := invokeCLI(t, binary, root, "init", "goal"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "init", "goal"); code != 0 {
 		t.Fatal(diagnostics)
 	}
 	workdir := t.TempDir()
@@ -156,7 +156,7 @@ func TestCLIBatchProjectOverrideAndRelativeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := initCLIProject(t, binary)
-	code, out, diagnostics = invokeCLI(t, binary, other, "batch", "--file", absolute, "--dry-run", "--json")
+	code, out, diagnostics = invokeProjectCLI(t, binary, other, "batch", "--file", absolute, "--dry-run", "--json")
 	if code != 0 || out == "" || diagnostics != "" {
 		t.Fatalf("absolute path: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
@@ -165,7 +165,7 @@ func TestCLIBatchProjectOverrideAndRelativeFile(t *testing.T) {
 func initCLIProject(t *testing.T, binary string) string {
 	t.Helper()
 	root := t.TempDir()
-	if code, _, diagnostics := invokeCLI(t, binary, root, "init", "goal"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "init", "goal"); code != 0 {
 		t.Fatal(diagnostics)
 	}
 	return root
@@ -175,16 +175,16 @@ func TestCLIBatchErrors(t *testing.T) {
 	binary := buildCLI(t)
 	root := initCLIProject(t, binary)
 	bad := writeIntegrationBatchFile(t, `{"batch_version":1,"operations":[{"op":"add","id":"a.b"}]}`)
-	code, out, diagnostics := invokeCLI(t, binary, root, "batch", "--file", bad, "--dry-run")
+	code, out, diagnostics := invokeProjectCLI(t, binary, root, "batch", "--file", bad, "--dry-run")
 	if code != 2 || out != "" || !strings.Contains(diagnostics, "E_INVALID_PARENT") || !strings.Contains(diagnostics, "batch operation 1 (add a.b)") {
 		t.Fatalf("operation failure: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
 	invalid := writeIntegrationBatchFile(t, `{"batch_version":1,"operations":[]}`)
-	code, out, diagnostics = invokeCLI(t, binary, root, "batch", "--file", invalid)
+	code, out, diagnostics = invokeProjectCLI(t, binary, root, "batch", "--file", invalid)
 	if code != 2 || out != "" || !strings.Contains(diagnostics, "E_LIMIT") || !strings.Contains(diagnostics, "at least 1 operation") {
 		t.Fatalf("input failure: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
-	code, out, diagnostics = invokeCLI(t, binary, root, "batch")
+	code, out, diagnostics = invokeProjectCLI(t, binary, root, "batch")
 	if code != 2 || out != "" || !strings.Contains(diagnostics, "E_USAGE") {
 		t.Fatalf("missing file flag: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
@@ -215,7 +215,7 @@ func TestCLIBatchExistingCommandsUnchanged(t *testing.T) {
 		{"done", "security.csrf"},
 		{"status"},
 	} {
-		code, out, diagnostics := invokeCLI(t, binary, root, args...)
+		code, out, diagnostics := invokeProjectCLI(t, binary, root, args...)
 		if code != 0 && args[0] != "status" {
 			t.Fatalf("%v: exit=%d stderr=%q", args, code, diagnostics)
 		}
@@ -272,7 +272,7 @@ func TestCLIBatchREADMEExample(t *testing.T) {
 	}
 	binary := buildCLI(t)
 	root := initCLIProject(t, binary)
-	if code, _, diagnostics := invokeCLI(t, binary, root, "add", "security"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "add", "security"); code != 0 {
 		t.Fatal(diagnostics)
 	}
 	input := `{"batch_version":1,"operations":[{"op":"add","id":"security.csrf"},{"op":"add","id":"tests"}]}`
@@ -283,7 +283,7 @@ func TestCLIBatchREADMEExample(t *testing.T) {
 			args = append(args, "--json")
 			want = compact.String() + "\n"
 		}
-		code, out, diagnostics := invokeCLIStdin(t, binary, root, input, args...)
+		code, out, diagnostics := invokeProjectCLIStdin(t, binary, root, input, args...)
 		if code != 0 || diagnostics != "" || out != want {
 			t.Fatalf("README example json=%v: exit=%d stderr=%q\ngot=%q\nwant=%q", asJSON, code, diagnostics, out, want)
 		}

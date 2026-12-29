@@ -67,6 +67,15 @@ jobs:
       - name: Run tests
         run: |
           set -euo pipefail
+          # Linux fixtures live in a private directory below RUNNER_TEMP instead of
+          # /tmp. /tmp is a sticky directory every local user may write to, and the
+          # project trust checks refuse a project below such an ancestor. The sticky
+          # refusal itself is a separate mandatory case that builds its own sticky
+          # directory (cmd/mandala/security_contract_unix_test.go).
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            TMPDIR="$(mktemp -d "$RUNNER_TEMP/mandala-tmp.XXXXXX")"
+            export TMPDIR
+          fi
           go test -json -count=1 -shuffle=on ./... | tee "$RUNNER_TEMP/mandala-tests.jsonl"
       - name: Verify native Windows regressions execute without skips
         if: runner.os == 'Windows'
@@ -419,10 +428,205 @@ jobs:
           else:
               verify()
           PY
+      - name: Verify the mandatory security contract cases execute without skips
+        run: |
+          set -euo pipefail
+          PYTHON_BIN="$(command -v python || command -v python3)"
+          "$PYTHON_BIN" - <<'PY_SECURITY'
+          import json
+          import os
+          import sys
+
+          # Scope: every runner of the "test" job (ubuntu-24.04, macos-15 and
+          # windows-2025), once per matrix Go version (1.26.x and 1.27.x). The
+          # names below are the per-OS mandatory case list of the integrated safety
+          # design (acceptance-and-compatibility.md: P01-P12, C01-C05, I01-I05).
+          # Each case drives the real binary built from this checkout, and each must
+          # have exactly one run event followed by exactly one pass event in the
+          # "go test -json ./..." stream, and so must every subtest it has. No case
+          # is conditional on the Go version or skips on a healthy runner, so a
+          # skip, a failure, a case that never started, a case without a terminal
+          # event and a duplicate run all fail the job.
+          #
+          # The list is a specification read in advance from the test sources
+          # (cmd/mandala/security_contract_test.go and its per-OS files); it is
+          # never derived from CI output. It is separate from, and additional to,
+          # the native Windows regression list above.
+          #
+          # Names are the full "go test -json" names: a subtest follows its top
+          # level test after "/", and each space in a subtest name is an underscore.
+
+          PACKAGE = 'github.com/cottondesu/mandala/cmd/mandala'
+
+          SHARED = [
+              # cmd/mandala/security_contract_test.go
+              'TestSecurityP03ExplicitAbsolutePathControl',
+              'TestSecurityP06InvalidAncestorBoundaryRejected',
+              'TestSecurityP07OtherUpdatablePathRejected',
+              'TestSecurityP08LegitTargetsUnchangedByRefusals',
+              'TestSecurityC01CleanDeletesOnlyValidStateAndKeepsBoundary',
+              'TestSecurityC02RepeatedCleanSucceeds',
+              'TestSecurityC03CleanKeepsStateItMustPreserve',
+              'TestSecurityC04EmptyBoundaryDoesNotFallThrough',
+              'TestSecurityC05ReinitializeSameLocationAfterClean',
+              'TestSecurityI01SafeBoundaryCreatedAndReused',
+              'TestSecurityI02ExistingStateNeverOverwritten',
+              'TestSecurityI03UnavailablePublishReportsIO',
+              'TestSecurityI04UntrustedTargetRefusedBeforeWriting',
+              'TestSecurityI05GitExcludeNotRewrittenBeforeConfirmation',
+          ]
+
+          UNIX = [
+              # cmd/mandala/security_contract_unix_test.go
+              'TestSecurityP01ImplicitWorkingDirectoryControl',
+              'TestSecurityP02RelativeProjectControl',
+              'TestSecurityP09StickySharedAncestorRejected',
+              'TestSecurityP10UnverifiableSearchLevelRejected',
+          ]
+
+          MANDATORY = {
+              # P11: cmd/mandala/security_contract_darwin_test.go
+              'macOS': SHARED + UNIX + ['TestSecurityP11NoCgoBuildRefusesProjectOperations'],
+              'Linux': SHARED + UNIX,
+              # P04, P05, P12: cmd/mandala/security_contract_windows_test.go
+              'Windows': SHARED + [
+                  'TestSecurityP04ImplicitWorkingDirectoryRefusedOnWindows',
+                  'TestSecurityP05RelativeProjectRefusedOnWindows',
+                  'TestSecurityP12UntrustedWindowsBoundaryRejected',
+                  'TestSecurityWindowsAdministratorsOwnedProjectRefused',
+              ],
+          }
+
+          SHARED_SUBTESTS = [
+              'TestSecurityP07OtherUpdatablePathRejected/project_root',
+              'TestSecurityP07OtherUpdatablePathRejected/ancestor',
+              'TestSecurityC03CleanKeepsStateItMustPreserve/invalid_state',
+              'TestSecurityC03CleanKeepsStateItMustPreserve/hard_linked_state',
+              'TestSecurityC04EmptyBoundaryDoesNotFallThrough/explicit',
+              'TestSecurityI01SafeBoundaryCreatedAndReused/new_boundary',
+              'TestSecurityI02ExistingStateNeverOverwritten/invalid_state',
+              'TestSecurityI04UntrustedTargetRefusedBeforeWriting/untrusted_boundary',
+              'TestSecurityI05GitExcludeNotRewrittenBeforeConfirmation/git_metadata_protection',
+          ]
+          UNIX_SUBTESTS = [
+              'TestSecurityC04EmptyBoundaryDoesNotFallThrough/discovery',
+              'TestSecurityI01SafeBoundaryCreatedAndReused/existing_private_boundary',
+          ]
+          WINDOWS_SUBTESTS = [
+              'TestSecurityP12UntrustedWindowsBoundaryRejected/inherited_other_readable_boundary',
+              'TestSecurityP12UntrustedWindowsBoundaryRejected/unresolvable_principal_boundary',
+              'TestSecurityP12UntrustedWindowsBoundaryRejected/temporary_drive_mapping',
+              'TestSecurityP12UntrustedWindowsBoundaryRejected/device_or_unc_path',
+          ]
+
+          def mandatory_subtests(runner_os):
+              return SHARED_SUBTESTS + (WINDOWS_SUBTESTS if runner_os == 'Windows' else UNIX_SUBTESTS)
+
+          # "go test -json" also reports output events; they are never terminal.
+          IGNORED = ('output', 'build-output', 'start', 'pause', 'cont')
+
+          def list_mandatory():
+              runner_os = os.environ['RUNNER_OS']
+              for name in sorted(MANDATORY[runner_os] + mandatory_subtests(runner_os)):
+                  print(name)
+
+          def verify():
+              problems = []
+              runner_os = os.environ.get('RUNNER_OS')
+              if runner_os not in MANDATORY:
+                  raise SystemExit('Mandatory security contract cases: unknown runner OS %r'
+                                   % runner_os)
+              required = MANDATORY[runner_os]
+              top_level = set(required)
+              actions = {}
+              package_actions = []
+              path = os.path.join(os.environ['RUNNER_TEMP'], 'mandala-tests.jsonl')
+              with open(path, encoding='utf-8', errors='replace') as stream:
+                  for number, line in enumerate(stream, 1):
+                      if not line.strip():
+                          continue
+                      try:
+                          event = json.loads(line)
+                      except ValueError:
+                          problems.append('line %d of mandala-tests.jsonl is not a go test -json event: %r'
+                                          % (number, line.strip()[:160]))
+                          continue
+                      if not isinstance(event, dict):
+                          problems.append('line %d of mandala-tests.jsonl is not a go test -json event' % number)
+                          continue
+                      action = event.get('Action')
+                      package = event.get('Package')
+                      test = event.get('Test')
+                      if action in IGNORED:
+                          continue
+                      if not isinstance(action, str):
+                          problems.append('line %d of mandala-tests.jsonl has no Action' % number)
+                          continue
+                      if package != PACKAGE:
+                          continue
+                      if test is None:
+                          package_actions.append(action)
+                          continue
+                      if not isinstance(test, str) or not test:
+                          problems.append('line %d of mandala-tests.jsonl has an invalid Test name' % number)
+                          continue
+                      if test in top_level or test.split('/')[0] in top_level:
+                          actions.setdefault(test, []).append(action)
+
+              def describe(key):
+                  return '%s %s' % (PACKAGE, key)
+
+              for name in sorted(required):
+                  seen = actions.get(name)
+                  if not seen:
+                      problems.append('never started on this runner: ' + describe(name))
+                  elif seen == ['run']:
+                      problems.append('started but has no terminal event: ' + describe(name))
+                  elif seen != ['run', 'pass']:
+                      problems.append('did not run and pass exactly once (%s): %s'
+                                      % (', '.join(seen), describe(name)))
+              required_subtests = set(mandatory_subtests(runner_os))
+              subtests = sorted(required_subtests | (actions.keys() - top_level))
+              for name in subtests:
+                  seen = actions.get(name)
+                  if not seen:
+                      problems.append('subtest never started on this runner: ' + describe(name))
+                  elif seen == ['run']:
+                      problems.append('started but has no terminal event: ' + describe(name))
+                  elif seen != ['run', 'pass']:
+                      problems.append('subtest did not run and pass exactly once (%s): %s'
+                                        % (', '.join(seen), describe(name)))
+              # Apart from the ignored output events, a package that tested
+              # successfully has exactly one pass event. A build failure, a fail
+              # or a skip of the package is reported here.
+              if package_actions != ['pass']:
+                  problems.append('package did not pass exactly once (%s): %s'
+                                  % (', '.join(package_actions), PACKAGE))
+
+              if problems:
+                  raise SystemExit('\n'.join('Mandatory security contract cases: ' + problem
+                                             for problem in problems))
+              print('All %s mandatory security contract cases executed and passed without skips'
+                    % runner_os)
+              print('%d cases and %d subtests each ran once and passed'
+                    % (len(required), len(subtests)))
+
+          if sys.argv[1:] == ['--list']:
+              list_mandatory()
+          elif len(sys.argv) > 1:
+              raise SystemExit('usage: verify [--list]')
+          else:
+              verify()
+          PY_SECURITY
       - name: Vet
         run: go vet ./...
       - name: Build
         run: go build ./...
+      - name: Verify the real binary as a temporary standard local user
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./.github/scripts/windows-standard-preflight.ps1
       - name: Verify the no-cgo evidence collector refuses on macOS
         if: matrix.os == 'macos-15'
         run: |
@@ -575,7 +779,13 @@ jobs:
               ;;
           esac
       - name: Run race-enabled tests
-        run: go test -race -shuffle=on -count=1 ./...
+        run: |
+          set -euo pipefail
+          # Linux fixtures live in a private directory below RUNNER_TEMP instead of
+          # the sticky /tmp; see the "Run tests" step of the test job.
+          TMPDIR="$(mktemp -d "$RUNNER_TEMP/mandala-tmp.XXXXXX")"
+          export TMPDIR
+          go test -race -shuffle=on -count=1 ./...
 
   smoke:
     name: CLI smoke - ubuntu-24.04 - Go ${{ matrix.go }}
@@ -623,6 +833,11 @@ jobs:
       - name: Run CLI smoke test
         run: |
           set -euo pipefail
+          # The smoke project lives in a private directory below RUNNER_TEMP instead
+          # of the sticky /tmp (tempfile honours TMPDIR); see the "Run tests" step of
+          # the test job.
+          TMPDIR="$(mktemp -d "$RUNNER_TEMP/mandala-tmp.XXXXXX")"
+          export TMPDIR
           python3 - <<'PY'
           import json
           import os

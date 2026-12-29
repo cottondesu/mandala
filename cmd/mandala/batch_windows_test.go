@@ -104,11 +104,13 @@ func requireOnlyStateJSON(t *testing.T, stateDir string) {
 // TestCLIBatchWindowsSaveFailure drives the real binary against a real OS
 // failure inside the real state writer: an open handle without
 // FILE_SHARE_DELETE on state.json lets Load and temporary-file creation
-// succeed and makes the final rename fail. Nothing is mocked.
+// succeed and makes the final rename fail. Nothing is mocked. The project is
+// named by its absolute drive path: that is the only project selection
+// Windows accepts.
 func TestCLIBatchWindowsSaveFailure(t *testing.T) {
 	binary := buildCLI(t)
 	root := t.TempDir()
-	if code, _, diagnostics := invokeCLI(t, binary, root, "init", "goal"); code != 0 {
+	if code, _, diagnostics := invokeProjectCLI(t, binary, root, "init", "goal"); code != 0 {
 		t.Fatal(diagnostics)
 	}
 	stateDir := filepath.Join(root, ".mandala")
@@ -122,7 +124,7 @@ func TestCLIBatchWindowsSaveFailure(t *testing.T) {
 		{"batch", "--file", ops, "--dry-run"},
 		{"batch", "--file", ops, "--dry-run", "--json"},
 	} {
-		code, out, diagnostics := invokeCLI(t, binary, root, args...)
+		code, out, diagnostics := invokeProjectCLI(t, binary, root, args...)
 		if code != 0 || out == "" || diagnostics != "" {
 			t.Fatalf("dry-run %v with held state: exit=%d stdout=%q stderr=%q", args, code, out, diagnostics)
 		}
@@ -134,7 +136,7 @@ func TestCLIBatchWindowsSaveFailure(t *testing.T) {
 		{"batch", "--file", ops},
 		{"batch", "--file", ops, "--json"},
 	} {
-		code, out, diagnostics := invokeCLI(t, binary, root, args...)
+		code, out, diagnostics := invokeProjectCLI(t, binary, root, args...)
 		if code != 2 || out != "" || !strings.Contains(diagnostics, "E_IO") || !strings.Contains(diagnostics, "replace state") {
 			t.Fatalf("apply %v with held state: exit=%d stdout=%q stderr=%q", args, code, out, diagnostics)
 		}
@@ -145,7 +147,7 @@ func TestCLIBatchWindowsSaveFailure(t *testing.T) {
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
-	code, out, diagnostics := invokeCLI(t, binary, root, "batch", "--file", ops)
+	code, out, diagnostics := invokeProjectCLI(t, binary, root, "batch", "--file", ops)
 	if code != 0 || out != "" || diagnostics != "" {
 		t.Fatalf("apply after releasing state: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}

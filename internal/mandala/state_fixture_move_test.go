@@ -78,9 +78,10 @@ type stateFixtureSwap struct {
 	refusal        *stateMoveRefusal
 	simulatedErrno syscall.Errno
 	// sourceRemovedByCommand is set when the command under test removes the
-	// moved directory itself, as clean does with an empty .mandala. The
-	// original cannot be identified again and the refused rename cannot be
-	// repeated against it; a fresh directory at its path is moved instead.
+	// moved directory itself before the swap. The original cannot be
+	// identified again and the refused rename cannot be repeated against it; a
+	// fresh directory at its path is moved instead. clean no longer removes
+	// the .mandala boundary, so its tests leave this unset.
 	sourceRemovedByCommand bool
 }
 

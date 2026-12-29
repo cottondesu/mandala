@@ -46,6 +46,13 @@ func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHoo
 	}
 	defer p.Close()
 
+	// Before anything below the project directory is inspected, and before
+	// the Git phase, the project directory and every ancestor of it must be
+	// verifiably protected: a target whose protection cannot be proven is
+	// refused, and nothing is changed for it.
+	if err := p.verifyProjectTrust(); err != nil {
+		return selectionFailure(err)
+	}
 	opened, err := p.proj.Stat(".")
 	if err != nil {
 		return fmt.Errorf("inspect project directory: %w", err)
@@ -75,12 +82,18 @@ func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHoo
 		return initProjectChanged()
 	}
 
+	// created is the handle the boundary was created by, when the platform
+	// creates it natively (Windows); it stays open until the state root
+	// acquired below is proven to be that directory.
+	var created *os.File
 	if missing {
-		err := p.proj.Mkdir(".mandala", 0700)
+		handle, err := createBoundary(p.proj)
 		switch {
 		case err == nil:
+			created = handle
 			if hooks.afterMkdir != nil {
 				if err := hooks.afterMkdir(p.proj); err != nil {
+					created.Close()
 					return err
 				}
 			}
@@ -95,10 +108,20 @@ func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHoo
 	}
 	// An existing boundary keeps the state root that was acquired for it
 	// above. For a boundary this command created, the first rooted open after
-	// the creation establishes the identity of the state directory.
+	// the creation establishes the identity of the state directory, which is
+	// then compared with the directory the creation made; its protection is
+	// verified through the root before anything is published into it.
 	if p.dir == nil {
 		if err := p.acquireStateDirectory(); err != nil {
+			created.Close()
 			return err
+		}
+		if created != nil {
+			if err := confirmCreatedBoundary(p, created); err != nil {
+				created.Close()
+				return err
+			}
+			created.Close()
 		}
 	}
 	if err := writeState(p.dir, state, &hooks); err != nil {
@@ -108,13 +131,37 @@ func initProjectNoticingAt(root string, bindCWD bool, state State, hooks initHoo
 	return nil
 }
 
+// createBoundary creates the state directory .mandala exclusively under the
+// held project directory, refusing to create it when the name is taken. It
+// returns the handle the directory was created by when the platform creates
+// it natively, else nil. Windows replaces it with a native creation that
+// names the owner and the protected access list of the new directory.
+var createBoundary = func(proj *os.Root) (*os.File, error) {
+	if err := proj.Mkdir(".mandala", 0700); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// confirmCreatedBoundary proves that the state root acquired for a boundary
+// this command created is the directory the creation handle refers to.
+func confirmCreatedBoundary(p *project, created *os.File) error {
+	made, err := created.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect created project directory: %w", err)
+	}
+	acquired, err := p.dir.Stat(".")
+	if err != nil || !os.SameFile(made, acquired) {
+		return initProjectChanged()
+	}
+	return nil
+}
+
 // checkInitAncestors walks from the selected project to the file system root
 // and refuses when any ancestor holds a .mandala entry. Each ancestor is
-// held while it is inspected: as a root when it can be read, by an eager
-// observation of its path when it can only be searched, which needs search
-// permission only and never read permission on an ancestor. Either way the
-// ancestor must still contain, under the name it was reached through, the
-// directory that was held one level below.
+// held as a root while it is inspected, and must still contain, under the
+// name it was reached through, the directory that was held one level below.
+// Their protection was verified by verifyProjectTrust before this walk.
 func checkInitAncestors(p *project) error {
 	level := &searchLevel{path: p.root, root: p.proj, borrowed: true}
 	defer func() { level.release() }()

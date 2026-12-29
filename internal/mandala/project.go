@@ -3,7 +3,6 @@ package mandala
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -49,16 +48,16 @@ func selectProjectAt(start projectStart, override string) (*project, error) {
 // resolved against the invocation directory start.
 func projectPath(start, override string) string {
 	path := override
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(start, path)
+	if start != "" && !filepath.IsAbs(path) {
+		path = start + string(filepath.Separator) + path
 	}
 	return path
 }
 
 // selectExactProject selects the project at the exact path, state directory
 // included, for the paths that name their target: an override, and clean.
-// A directory that can only be searched yields its presence decision by
-// observation alone.
+// The project directory and its ancestors must be verifiably protected before
+// the state directory is acquired.
 func selectExactProject(path string) (*project, error) {
 	return selectExactProjectAt(path, false)
 }
@@ -69,7 +68,11 @@ func selectExactProject(path string) (*project, error) {
 func selectExactProjectAt(path string, bindCWD bool) (*project, error) {
 	p, err := selectCandidateProjectAt(path, bindCWD)
 	if err != nil {
-		return nil, selectionFailure(presenceOfUnopenable(err))
+		return nil, selectionFailure(err)
+	}
+	if err := p.verifyProjectTrust(); err != nil {
+		p.Close()
+		return nil, selectionFailure(err)
 	}
 	if err := p.acquireStateDirectory(); err != nil {
 		p.Close()
@@ -94,60 +97,15 @@ func selectCandidateProject(path string) (*project, error) {
 // the selection seam, and the root is returned only when it has the observed
 // identity.
 //
-// A directory that cannot be opened for a permission reason can only be
-// searched. No root is taken for it: the error is an *unopenableCandidate
-// that keeps the ordinary open failure, and the caller either needs a root
-// and reports that failure, or decides about the boundary by observation
-// alone with presenceOfUnopenable. That decision comes only after the
-// observation matched the established identity.
+// A directory that cannot be opened as a root cannot be held, so its
+// protection cannot be verified; it is refused with E_STATE_INVALID rather
+// than decided by observation of its path.
 func selectCandidateProjectAt(path string, bindCWD bool) (*project, error) {
-	root, proj, observation, openErr := openInitialDirectory(path, bindCWD)
-	if observation != nil {
-		observation.close()
-		return nil, &unopenableCandidate{path: root, err: openErr}
-	}
-	if openErr != nil {
-		return nil, selectionFailure(openErr)
+	root, proj, err := openInitialDirectory(path, bindCWD)
+	if err != nil {
+		return nil, selectionFailure(err)
 	}
 	return &project{root: root, proj: proj}, nil
-}
-
-// unopenableCandidate reports a project directory that could not be opened as
-// a root for a permission reason, so that it can only be searched. Its text
-// is the ordinary open failure.
-type unopenableCandidate struct {
-	path string
-	err  error
-}
-
-func (c *unopenableCandidate) Error() string {
-	return "open project directory: " + c.err.Error()
-}
-
-func (c *unopenableCandidate) Unwrap() error { return c.err }
-
-// presenceOfUnopenable decides, for a candidate directory that can only be
-// searched, what its .mandala entry means, by observation alone: no entry is
-// an ordinary absence and an entry that is not a plain directory is an
-// invalid boundary. A valid boundary still needs an operational root, so the
-// open failure stands. Any other error is returned unchanged.
-func presenceOfUnopenable(err error) error {
-	var candidate *unopenableCandidate
-	if !errors.As(err, &candidate) {
-		return err
-	}
-	entry, observeErr := observeEntry(filepath.Join(candidate.path, ".mandala"))
-	if observeErr != nil {
-		if errors.Is(observeErr, fs.ErrNotExist) {
-			return problem("E_NO_PROJECT", "project directory %q is missing", filepath.Join(candidate.path, ".mandala"))
-		}
-		return fmt.Errorf("inspect project directory: %w", observeErr)
-	}
-	entry.close()
-	if !isPlainDirectory(entry.info) {
-		return problem("E_STATE_INVALID", "%q is not a regular directory", filepath.Join(candidate.path, ".mandala"))
-	}
-	return candidate
 }
 
 // selectDiscoveredProject finds the nearest project at start or above it and
@@ -179,6 +137,9 @@ func selectDiscoveredProject(start string, bindCWD bool) (*project, error) {
 			return p, nil
 		case !errors.Is(err, fs.ErrNotExist):
 			return nil, fmt.Errorf("inspect project directory: %w", err)
+		}
+		if err := verifyHeldDirectory(level.root, trustAncestor); err != nil {
+			return nil, err
 		}
 		if filepath.Dir(level.path) == level.path {
 			return nil, problem("E_NO_PROJECT", "no .mandala project found")
@@ -226,20 +187,33 @@ func resolveProjectDirectory(path string) (string, os.FileInfo, error) {
 // the path is resolved, the identity established for it by
 // validatedProjectIdentity is expected of the eager observation, and the
 // directory is opened as openObservedDirectory describes. The canonical
-// spelling of the path is returned with the root, or with the observation
-// when the directory can only be searched, so that the caller holds the name
-// of the directory that was resolved, not the name it was given.
-func openInitialDirectory(path string, bindCWD bool) (string, *os.Root, *directoryObservation, error) {
-	root, validated, err := resolveProjectDirectory(path)
-	if err != nil {
-		return "", nil, nil, err
+// spelling of the path is returned with the root, so that the caller holds
+// the name of the directory that was resolved, not the name it was given.
+// A directory that cannot be opened is refused: it cannot be held, so its
+// protection cannot be verified.
+func openInitialDirectory(path string, bindCWD bool) (string, *os.Root, error) {
+	var expected os.FileInfo
+	if bindCWD {
+		// Bind the process working directory before the protected walk,
+		// then compare its identity with the directory reached by that walk.
+		_, named, err := resolveProjectDirectory(path)
+		if err != nil {
+			return "", nil, err
+		}
+		expected, err = validatedProjectIdentity(named, true)
+		if err != nil {
+			return "", nil, selectionFailure(err)
+		}
 	}
-	expected, err := validatedProjectIdentity(validated, bindCWD)
+	root, observed, err := observeProtectedProjectPath(path)
 	if err != nil {
-		return "", nil, nil, selectionFailure(err)
+		return "", nil, err
 	}
-	proj, observation, openErr := openObservedDirectory(root, "open project directory", "inspect project directory", expected)
-	return root, proj, observation, openErr
+	if expected != nil && !os.SameFile(expected, observed) {
+		return "", nil, selectionFailure(errSelectionChanged)
+	}
+	proj, err := openObservedDirectory(root, "open project directory", "inspect project directory", observed)
+	return root, proj, err
 }
 
 // Clean removes the state of the project that start, or the exact override,
@@ -263,22 +237,16 @@ func cleanAtPath(start string, bindCWD bool, override string) error {
 	return p.clean()
 }
 
-// clean removes state.json, and the .mandala directory when that leaves it
-// empty, only through the handles the project opened. Before state.json is
-// removed, the .mandala entry of the held project directory is compared with
-// the held state directory: when the entry no longer leads to the state
-// directory that was read, nothing is removed from the project and the
-// command refuses. When the entry changes after that comparison, state.json
-// has already been removed through the held state directory, the removal of
-// the .mandala entry from the project is refused, and the command refuses
-// the same way.
-//
-// The last removal is by the name .mandala through the held project
-// directory and is not recursive: it removes an empty directory and unlinks
-// a file or a link, and the operating system refuses a directory that is not
-// empty. The comparison before it is an observation at one moment, not a
-// lock, so the entry that occupies the name at the moment of the removal is
-// the one removed. The final removal acts only on the name .mandala directly below the project directory; the state file inside it was already removed through the held state directory before this point.
+// clean removes state.json, and nothing else, only through the handles the
+// project opened. Before state.json is removed, it is verified the way every
+// state is verified when read: a regular file with a single link, owned by the
+// effective user, that no other principal can write, holding a valid state.
+// A state that fails that verification, or a .mandala entry that no longer is
+// the directory read, removes nothing. The .mandala directory itself stays as
+// the project's boundary: an empty boundary makes the directory still a
+// project, below which no other project is initialized, and a later init in the same
+// place reuses it. Nothing outside the held state directory
+// is touched.
 func (p *project) clean() error {
 	_, err := p.dir.Lstat("state.json")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -299,32 +267,15 @@ func (p *project) clean() error {
 	if afterStateRemoval != nil {
 		afterStateRemoval(p)
 	}
-	directory, err := p.dir.Open(".")
-	if err != nil {
-		return fmt.Errorf("inspect project directory after cleanup: %w", err)
-	}
-	entries, readErr := directory.ReadDir(1)
-	closeErr := directory.Close()
-	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return fmt.Errorf("inspect project directory after cleanup: %w", readErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close project directory after cleanup: %w", closeErr)
-	}
-	if len(entries) == 0 {
-		if err := p.confirmStateDirectory(); err != nil {
-			return err
-		}
-		if err := p.proj.Remove(".mandala"); err != nil {
-			return fmt.Errorf("remove empty project directory: %w", err)
-		}
-	}
-	return nil
+	// The removal above acted through the held state directory. When the
+	// boundary entry changed since, the command refuses, but what was
+	// removed was removed from the state directory that was read.
+	return p.confirmStateDirectory()
 }
 
 // afterStateRemoval is called by clean once state.json has been removed
-// through the held state directory and before the state directory is
-// inspected for other entries. Tests replace it to act in that interval.
+// through the held state directory and before the boundary is confirmed one
+// last time. Tests replace it to act in that interval.
 var afterStateRemoval func(p *project)
 
 // confirmStateDirectory checks that the .mandala entry of the held project
@@ -429,44 +380,41 @@ var openSelectionRoot = func(parent *os.Root, name string) (*os.Root, error) {
 // identity established for the directory before this observation, and the
 // observation must have it: a directory that is not the expected one is a
 // change, refused before anything is opened. The root is returned only when
-// it has the observed identity. When path cannot be opened for a permission
-// reason it can only be searched: nothing is opened, the observation is
-// returned together with the open error, and the caller decides what that
-// means. Any other failure is reported under openStage when the open failed
-// and under inspectStage when an observation did; an empty stage leaves the
-// error as it is.
-func openObservedDirectory(path, openStage, inspectStage string, expected os.FileInfo) (*os.Root, *directoryObservation, error) {
+// it has the observed identity. A directory that cannot be opened for a
+// permission reason cannot be held, so its protection cannot be verified;
+// it is refused with E_STATE_INVALID, both as a target and as an ancestor on
+// the way up. Any other failure is reported under openStage when the open
+// failed and under inspectStage when an observation did; an empty stage
+// leaves the error as it is.
+func openObservedDirectory(path, openStage, inspectStage string, expected os.FileInfo) (*os.Root, error) {
 	observation, err := observeDirectory(path)
 	if err != nil {
-		return nil, nil, stageFailure(inspectStage, err)
+		return nil, stageFailure(inspectStage, err)
 	}
+	defer observation.close()
 	if !isPlainDirectory(observation.info) {
-		observation.close()
-		return nil, nil, errSelectionChanged
+		return nil, errSelectionChanged
 	}
 	if expected != nil && !os.SameFile(observation.info, expected) {
-		observation.close()
-		return nil, nil, errSelectionChanged
+		return nil, errSelectionChanged
 	}
 	root, openErr := openSelectionRoot(nil, path)
 	if openErr != nil {
 		if errors.Is(openErr, fs.ErrPermission) {
-			return nil, observation, openErr
+			return nil, problem("E_STATE_INVALID", "%s cannot be held for verification: %v", path, openErr)
 		}
-		observation.close()
-		return nil, nil, stageFailure(openStage, openErr)
+		return nil, stageFailure(openStage, openErr)
 	}
-	defer observation.close()
 	opened, err := root.Stat(".")
 	if err != nil {
 		root.Close()
-		return nil, nil, stageFailure(inspectStage, err)
+		return nil, stageFailure(inspectStage, err)
 	}
 	if !os.SameFile(opened, observation.info) {
 		root.Close()
-		return nil, nil, errSelectionChanged
+		return nil, errSelectionChanged
 	}
-	return root, nil, nil
+	return root, nil
 }
 
 func stageFailure(stage string, err error) error {
@@ -477,14 +425,12 @@ func stageFailure(stage string, err error) error {
 }
 
 // searchLevel is one directory on the way from a project up to the file
-// system root. A directory that can be read is held as an os.Root, owned by
-// the level or borrowed from the caller. A directory that can only be
-// searched is held by an eager observation of its path alone; no operational
-// root is ever taken for it.
+// system root, held as an os.Root owned by the level or borrowed from the
+// caller. A directory that cannot be opened is not held at all: the walk
+// refuses instead of relying on observations of its path.
 type searchLevel struct {
 	path     string
 	root     *os.Root
-	observed *directoryObservation
 	borrowed bool // root belongs to the caller and is not released
 }
 
@@ -492,121 +438,70 @@ type searchLevel struct {
 // level holds the canonical spelling of the path under which the directory
 // was acquired.
 func holdSearchLevel(path string, bindCWD bool) (*searchLevel, error) {
-	canonical, root, observation, err := openInitialDirectory(path, bindCWD)
-	level := &searchLevel{path: canonical}
-	switch {
-	case root != nil:
-		level.root = root
-	case observation != nil:
-		// A directory that can only be searched is held by its observation;
-		// the open failure is reported when a boundary is found in it.
-		level.observed = observation
-	case err != nil:
+	canonical, root, err := openInitialDirectory(path, bindCWD)
+	if err != nil {
 		return nil, selectionFailure(err)
-	default:
-		return nil, errSelectionChanged
 	}
-	return level, nil
+	return &searchLevel{path: canonical, root: root}, nil
 }
 
 // identity returns the identity of the held directory as it is held.
 func (l *searchLevel) identity() (os.FileInfo, error) {
-	if l.root != nil {
-		return l.root.Stat(".")
+	if l.root == nil {
+		return nil, errSelectionChanged
 	}
-	if l.observed != nil {
-		return l.observed.info, nil
-	}
-	return nil, errSelectionChanged
+	return l.root.Stat(".")
 }
 
 // entry observes the named entry of the held directory without following a
-// link at that entry: through the root when the directory is held as one, by
-// an eager observation of the path when it is only searched.
+// link at that entry.
 func (l *searchLevel) entry(name string) (os.FileInfo, error) {
-	if l.root != nil {
-		return l.root.Lstat(name)
+	if l.root == nil {
+		return nil, errSelectionChanged
 	}
-	observation, err := observeEntry(filepath.Join(l.path, name))
-	if err != nil {
-		return nil, err
-	}
-	observation.close()
-	return observation.info, nil
+	return l.root.Lstat(name)
 }
 
 // parent takes hold of the parent of the held directory and proves on the
 // way that the parent still contains, under the name the child was reached
-// through, the directory the child stands for. A readable parent is held as
-// a root and the proof is its own entry for the child: a plain entry must
-// be the directory the child was opened as, and a link is followed by its
-// path, as the path to the child goes through it, and must lead to that
-// directory. A rooted stat cannot make that proof for a link that leads out
-// of the parent, which os.Root refuses to follow.
-// A parent that can only be searched is held by observations alone: the named
-// child and the parent are observed eagerly and compared with what is held,
-// and the parent is observed again before it is relied upon. Only a failed
-// observation or a mismatch refuses; errors are staged as in
-// openObservedDirectory.
+// through, the directory the child stands for. The parent is held as a root
+// and the proof is its own entry for the child: a plain entry must be the
+// directory the child was opened as, and a link is followed by its path, as
+// the path to the child goes through it, and must lead to that directory. A
+// rooted stat cannot make that proof for a link that leads out of the parent,
+// which os.Root refuses to follow. A parent that cannot be opened is
+// refused; errors are staged as in openObservedDirectory.
 func (l *searchLevel) parent(openStage, inspectStage string) (*searchLevel, error) {
 	parentPath, base := filepath.Dir(l.path), filepath.Base(l.path)
 	child, err := l.identity()
 	if err != nil {
 		return nil, stageFailure(inspectStage, err)
 	}
-	root, observation, err := openObservedDirectory(parentPath, openStage, inspectStage, nil)
-	if err == nil {
-		entry, err := root.Lstat(base)
+	root, err := openObservedDirectory(parentPath, openStage, inspectStage, nil)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := root.Lstat(base)
+	if err != nil {
+		root.Close()
+		return nil, stageFailure(inspectStage, err)
+	}
+	if !isPlainDirectory(entry) {
+		// The entry is a link. It is followed by its path, and it must
+		// lead to the directory the child was opened as.
+		linked, err := observeDirectory(l.path)
 		if err != nil {
 			root.Close()
 			return nil, stageFailure(inspectStage, err)
 		}
-		if !isPlainDirectory(entry) {
-			// The entry is a link. It is followed by its path, and it must
-			// lead to the directory the child was opened as.
-			linked, err := observeDirectory(l.path)
-			if err != nil {
-				root.Close()
-				return nil, stageFailure(inspectStage, err)
-			}
-			linked.close()
-			entry = linked.info
-		}
-		if !isPlainDirectory(entry) || !os.SameFile(entry, child) {
-			root.Close()
-			return nil, errSelectionChanged
-		}
-		return &searchLevel{path: parentPath, root: root}, nil
+		linked.close()
+		entry = linked.info
 	}
-	if observation == nil {
-		return nil, err
-	}
-	// From here on the parent can only be searched: err is its permission
-	// failure, and no operational root is taken for it.
-	held := true
-	defer func() {
-		if held {
-			observation.close()
-		}
-	}()
-	entry, err := observeDirectory(l.path)
-	if err != nil {
-		return nil, stageFailure(inspectStage, err)
-	}
-	defer entry.close()
-	if !isPlainDirectory(entry.info) || !os.SameFile(entry.info, child) {
+	if !isPlainDirectory(entry) || !os.SameFile(entry, child) {
+		root.Close()
 		return nil, errSelectionChanged
 	}
-	again, err := observeDirectory(parentPath)
-	if err != nil {
-		return nil, stageFailure(inspectStage, err)
-	}
-	defer again.close()
-	if !os.SameFile(again.info, observation.info) {
-		return nil, errSelectionChanged
-	}
-	held = false
-	return &searchLevel{path: parentPath, observed: observation}, nil
+	return &searchLevel{path: parentPath, root: root}, nil
 }
 
 // release releases what the level holds. A borrowed root is left alone.
@@ -614,39 +509,25 @@ func (l *searchLevel) release() {
 	if l.root != nil && !l.borrowed {
 		_ = l.root.Close()
 	}
-	if l.observed != nil {
-		l.observed.close()
-	}
 }
 
 // selectProject turns a held directory that has a .mandala entry into the
 // selected project. entry is the observation of that entry the caller selected
-// on, and the state directory acquired for it must be that entry. A directory
-// that is only searched needs an operational root first; it is opened through
-// the selection seam and must be the directory the level observed. When it
-// cannot be opened, the ordinary open failure is kept. On success the
-// ownership of the root passes to the returned project.
+// on, and the state directory acquired for it must be that entry. The
+// project directory and its ancestors are verified protected first, and the
+// state directory when it is acquired. On success the ownership of the root
+// passes to the returned project.
 func (l *searchLevel) selectProject(entry os.FileInfo) (*project, error) {
 	if l.root == nil {
-		root, err := openSelectionRoot(nil, l.path)
-		if err != nil {
-			return nil, fmt.Errorf("open project directory: %w", err)
-		}
-		opened, err := root.Stat(".")
-		if err != nil {
-			root.Close()
-			return nil, fmt.Errorf("inspect project directory: %w", err)
-		}
-		if !os.SameFile(opened, l.observed.info) {
-			root.Close()
-			return nil, errSelectionChanged
-		}
-		l.root = root
-		l.observed.close()
-		l.observed = nil
+		return nil, errSelectionChanged
 	}
 	l.borrowed = true
 	p := &project{root: l.path, proj: l.root}
+	if err := p.verifyProjectTrust(); err != nil {
+		p.Close()
+		l.root = nil
+		return nil, err
+	}
 	if err := p.openStateDirectory(entry); err != nil {
 		p.Close()
 		l.root = nil

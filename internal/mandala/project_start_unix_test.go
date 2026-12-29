@@ -9,8 +9,6 @@ package mandala
 
 import (
 	"bytes"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,11 +120,12 @@ func workingDirectoryStartRefusal(t *testing.T, _ projectHandleDescriptorReading
 	}
 }
 
-// workingDirectorySearchOnlyAncestor repeats the discovery through a
-// search-only ancestor for a start in the working directory of the process.
+// workingDirectorySearchOnlyAncestor repeats the refusal at a search-only
+// ancestor for a start in the working directory of the process: the ancestor
+// cannot be held and verified, so the project above it is not found.
 func workingDirectorySearchOnlyAncestor(t *testing.T) {
 	t.Helper()
-	const contract = "discovery from the working directory crosses a search-only ancestor"
+	const contract = "discovery from the working directory did not refuse at a search-only ancestor"
 	requireSearchOnly(t, t.TempDir())
 	status, add := selectionOps[0], selectionOps[3]
 	for _, below := range []bool{true, false} {
@@ -146,23 +145,25 @@ func workingDirectorySearchOnlyAncestor(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireSearchOnly(t, locked)
-			f := selectionFixture{base: base, project: base, deep: from}
+			want := searchOnlyOpenFailure(t, contract, locked)
 			t.Chdir(from)
 			for _, op := range []selectionOp{status, add} {
 				code, out, diagnostics := runFromWorkingDirectory(op.command(t)...)
-				op.verify(t, contract+"; "+op.name, f, before, from, nil, code, out, diagnostics)
+				requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 			}
+			before.requireUnchanged(t, contract)
 		})
 	}
 }
 
-// workingDirectorySearchOnlyExactTarget repeats the presence decision of an
-// exact target for commands started in the working directory of the process.
+// workingDirectorySearchOnlyExactTarget repeats the refusal of an exact
+// target that can only be searched for commands started in the working
+// directory of the process.
 func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 	t.Helper()
-	const contract = "an exact target keeps its presence decision from the working directory"
+	const contract = "an exact target that can only be searched was not refused from the working directory"
 	requireSearchOnly(t, t.TempDir())
-	status, add, clean := selectionOps[0], selectionOps[3], selectionOps[8]
+	ops := []selectionOp{selectionOps[0], selectionOps[3], selectionOps[8]}
 	runTarget := func(op selectionOp, target string) (int, string, string) {
 		return runFromWorkingDirectory(append([]string{"--project", target}, op.command(t)...)...)
 	}
@@ -173,14 +174,13 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireSearchOnly(t, locked)
+		want := searchOnlyOpenFailure(t, contract, locked)
 		t.Chdir(f.base)
-		for _, op := range []selectionOp{status, add} {
+		for _, op := range ops {
 			code, out, diagnostics := runTarget(op, "locked")
-			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, noProjectDiagnostic)
+			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 		}
-		code, out, diagnostics := runTarget(clean, "locked")
-		requireCleanAtOrigin(t, contract+"; "+clean.name, locked, code, out, diagnostics)
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 		unlockSearchOnly(t, locked)
 		requireDirEntries(t, contract, locked, nil)
 	})
@@ -194,17 +194,13 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireSearchOnly(t, locked)
-		resolved, err := canonicalDirectory(locked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "mandala: E_STATE_INVALID: \"" + filepath.Join(resolved, ".mandala") + "\" is not a regular directory\n"
+		want := searchOnlyOpenFailure(t, contract, locked)
 		t.Chdir(base)
-		for _, op := range []selectionOp{status, add, clean} {
+		for _, op := range ops {
 			code, out, diagnostics := runTarget(op, "locked")
 			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 		}
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 	})
 	t.Run("valid boundary", func(t *testing.T) {
 		base := t.TempDir()
@@ -214,26 +210,19 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 		}
 		before := snapshotStateFile(t, batchStatePath(locked))
 		requireSearchOnly(t, locked)
-		root, openErr := os.OpenRoot(locked)
-		if root != nil {
-			root.Close()
-		}
-		if !errors.Is(openErr, fs.ErrPermission) {
-			t.Fatalf("%s: opening the search-only directory: %v", contract, openErr)
-		}
-		want := "mandala: E_IO: open project directory: " + openErr.Error() + "\n"
+		want := searchOnlyOpenFailure(t, contract, locked)
 		t.Chdir(base)
-		for _, op := range []selectionOp{status, add, clean} {
+		for _, op := range ops {
 			code, out, diagnostics := runTarget(op, filepath.Join(base, "locked"))
 			requireStateRefusal(t, contract+"; "+op.name, code, out, diagnostics, want)
 		}
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 		before.requireUnchanged(t, contract)
 		unlockSearchOnly(t, locked)
 		requireOnlyStateFile(t, locked)
 	})
 	// clean names its exact invocation directory, so from the search-only
-	// start itself the boundary decision is made without --project.
+	// start itself the target is the start, held or refused.
 	t.Run("implicit clean from the start without a boundary", func(t *testing.T) {
 		base := t.TempDir()
 		locked := filepath.Join(base, "locked")
@@ -241,9 +230,10 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireSearchOnly(t, locked)
+		want := searchOnlyOpenFailure(t, contract, locked)
 		t.Chdir(locked)
 		code, out, diagnostics := runFromWorkingDirectory("clean")
-		requireCleanAtOrigin(t, contract, locked, code, out, diagnostics)
+		requireStateRefusal(t, contract+"; clean", code, out, diagnostics, want)
 		unlockSearchOnly(t, locked)
 		requireDirEntries(t, contract, locked, nil)
 	})
@@ -257,15 +247,11 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireSearchOnly(t, locked)
-		resolved, err := canonicalDirectory(locked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "mandala: E_STATE_INVALID: \"" + filepath.Join(resolved, ".mandala") + "\" is not a regular directory\n"
+		want := searchOnlyOpenFailure(t, contract, locked)
 		t.Chdir(locked)
 		code, out, diagnostics := runFromWorkingDirectory("clean")
 		requireStateRefusal(t, contract+"; clean", code, out, diagnostics, want)
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 	})
 	t.Run("implicit clean from the start above a valid boundary", func(t *testing.T) {
 		base := t.TempDir()
@@ -275,18 +261,11 @@ func workingDirectorySearchOnlyExactTarget(t *testing.T) {
 		}
 		before := snapshotStateFile(t, batchStatePath(locked))
 		requireSearchOnly(t, locked)
-		root, openErr := os.OpenRoot(locked)
-		if root != nil {
-			root.Close()
-		}
-		if !errors.Is(openErr, fs.ErrPermission) {
-			t.Fatalf("%s: opening the search-only directory: %v", contract, openErr)
-		}
-		want := "mandala: E_IO: open project directory: " + openErr.Error() + "\n"
+		want := searchOnlyOpenFailure(t, contract, locked)
 		t.Chdir(locked)
 		code, out, diagnostics := runFromWorkingDirectory("clean")
 		requireStateRefusal(t, contract+"; clean", code, out, diagnostics, want)
-		requireLoadOpenFailure(t, contract, locked)
+		requireLoadRefused(t, contract, locked)
 		before.requireUnchanged(t, contract)
 		unlockSearchOnly(t, locked)
 		requireOnlyStateFile(t, locked)
@@ -472,7 +451,7 @@ func TestCurrentDirectorySelectionAcceptsStablePathAliases(t *testing.T) {
 		if code != 0 || out != "" || diagnostics != "" {
 			t.Errorf("%s: code %d, stdout %q, diagnostics %q", contract, code, out, diagnostics)
 		}
-		requireAbsent(t, contract, filepath.Join(f.project, ".mandala"))
+		requireEmptyBoundary(t, contract, f.project)
 	})
 	t.Run("clean from below keeps the state", func(t *testing.T) {
 		f := newSelectionFixture(t)

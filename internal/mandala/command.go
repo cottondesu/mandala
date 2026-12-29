@@ -39,6 +39,24 @@ func run(args []string, start string, stdin io.Reader, stdout, stderr io.Writer,
 	return runWithProjectStart(args, projectStart{path: start}, stdin, stdout, stderr, moduleVersion)
 }
 
+// validateProjectStart is the platform's judgment of the project selection a
+// command line asks for, made once the command's syntax and input are
+// accepted and before any project is resolved: whether the start and the
+// override it names can be verified at all. Windows replaces it to accept
+// only an explicit, fully qualified local drive path.
+var validateProjectStart = func(start projectStart, project string) error {
+	if !start.processCWD || project == "" || filepath.IsAbs(project) {
+		return nil
+	}
+	// Relative selection first proves that the process still occupies the
+	// protected directory used as the base for the override.
+	_, root, err := openInitialDirectory(start.path, true)
+	if err != nil {
+		return selectionFailure(err)
+	}
+	return root.Close()
+}
+
 // runWithProjectStart is run for a start that may be the working directory
 // of the process.
 func runWithProjectStart(args []string, start projectStart, stdin io.Reader, stdout, stderr io.Writer, moduleVersion string) int {
@@ -120,17 +138,19 @@ func execute(name string, args []string, start projectStart, project string, std
 	if len(positional) != want {
 		return "", 0, problem("E_USAGE", "%s expects %d argument(s); use --help", name, want)
 	}
+	// The platform decides here whether the project selection the command
+	// asks for can be verified at all; syntax errors above come first.
+	if err := validateProjectStart(start, project); err != nil {
+		return "", 0, err
+	}
 	if name == "init" {
 		s, err := NewState(positional[0])
 		if err != nil {
 			return "", 0, problem("E_USAGE", "%v", err)
 		}
-		root := start.path
-		if project != "" {
-			root = project
-			if !filepath.IsAbs(root) {
-				root = filepath.Join(start.path, root)
-			}
+		root := projectPath(start.path, project)
+		if project == "" {
+			root = start.path
 		}
 		// The start is bound to the working directory of the process only
 		// while no --project names another directory.

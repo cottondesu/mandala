@@ -9,10 +9,11 @@ import (
 )
 
 // TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle checks that clean
-// removes .mandala only through the project handle it opened. The handles
-// follow the directory objects, so a project path renamed away during the run
-// does not send the removal elsewhere. A .mandala entry that was replaced
-// during the run is compared with the state directory that was read before
+// removes state.json only through the state directory handle it opened and
+// keeps the empty .mandala boundary in place. The handles follow the directory
+// objects, so a project path renamed away during the run does not send the
+// removal elsewhere. A .mandala entry that was replaced during the run is
+// compared with the state directory that was read before
 // the first removal, so the refusal leaves the state file in place.
 func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 	const contract = "clean removed a directory through a name"
@@ -45,8 +46,10 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 		if code != 0 || out != "" || diagnostics != "" {
 			t.Fatalf("clean: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 		}
-		// The removal follows the directory objects the command opened.
-		requireAbsent(t, contract, filepath.Join(moved, "proj", ".mandala"))
+		// The removal follows the directory objects the command opened: the
+		// state file is gone from the moved project and its empty boundary
+		// stays there; nothing is removed through the vacated name.
+		requireEmptyBoundary(t, contract, filepath.Join(moved, "proj"))
 		requireAbsent(t, contract, filepath.Join(base, "real"))
 	})
 
@@ -63,8 +66,6 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 		decoyBefore := snapshotStateFile(t, batchStatePath(decoy))
 		stage := filepath.Join(base, "stage")
 		swap := func(s *stateFixtureSwap) error {
-			// When the move is refused, clean removes the original .mandala itself.
-			s.sourceRemovedByCommand = true
 			return rebindStateDirectory(s, p1, "", stage, false)
 		}
 		code, out, diagnostics, attempt := cleanWithSwapAtLoad(t, contract, p1, swap)
@@ -99,19 +100,17 @@ func TestCleanRemovesEmptyProjectDirectoryThroughPinnedHandle(t *testing.T) {
 
 // TestCleanRefusesAChangedBoundaryAfterRemovingState protects the second
 // confirmation of clean: after state.json was removed through the held state
-// directory and before the .mandala entry is removed from the project. A
-// .mandala entry that changed in that interval is refused with the same
-// diagnostic, and the directory that took the entry's name is not removed.
-// The state file has already been removed from the directory that was read at
-// that point, which is the outcome the second confirmation limits. Without
-// it, clean would remove the empty directory that took the entry's name.
+// directory and before the command reports success. A .mandala entry that
+// changed in that interval is refused with the same diagnostic, and the
+// directory that took the entry's name is left alone. The state file has
+// already been removed from the directory that was read at that point, which
+// is the outcome the second confirmation limits.
 func TestCleanRefusesAChangedBoundaryAfterRemovingState(t *testing.T) {
 	const contract = "clean removed a directory through a name after the state file was removed"
 	base := t.TempDir()
 	p1 := newReproProject(t, filepath.Join(base, "proj"), "goal A", "alpha")
 	// The directory that takes the entry's name is empty, like a state
-	// directory whose state file was removed: its removal would go through
-	// if the changed entry were not refused.
+	// directory whose state file was removed.
 	decoy := filepath.Join(base, "decoy")
 	if err := os.Mkdir(decoy, 0700); err != nil {
 		t.Fatalf("create the decoy boundary: %v", err)
@@ -120,8 +119,6 @@ func TestCleanRefusesAChangedBoundaryAfterRemovingState(t *testing.T) {
 	var swap stateFixtureSwap
 	var swapErr error
 	afterStateRemoval = func(*project) {
-		// When the move is refused, clean removes the original .mandala itself.
-		swap.sourceRemovedByCommand = true
 		if aside, err := swap.move(filepath.Join(p1, ".mandala"), moved); aside {
 			swapErr = swap.replace(decoy, filepath.Join(p1, ".mandala"))
 		} else {
@@ -152,12 +149,27 @@ func TestCleanRefusesAChangedBoundaryAfterRemovingState(t *testing.T) {
 	requireDirEntries(t, contract, p1, []string{".mandala", ".mandala.old"})
 }
 
+// requireCleanAtOrigin requires that clean succeeded and left the project
+// with an empty .mandala boundary: only state.json is removed (OD-1).
 func requireCleanAtOrigin(t *testing.T, contract, root string, code int, out, diagnostics string) {
 	t.Helper()
 	if code != 0 || out != "" || diagnostics != "" {
 		t.Fatalf("clean: exit=%d stdout=%q stderr=%q", code, out, diagnostics)
 	}
-	requireAbsent(t, contract, filepath.Join(root, ".mandala"))
+	requireEmptyBoundary(t, contract, root)
+}
+
+// requireEmptyBoundary requires that root holds a .mandala directory without
+// entries: the boundary stays after clean and its state file is gone.
+func requireEmptyBoundary(t *testing.T, contract, root string) {
+	t.Helper()
+	boundary := filepath.Join(root, ".mandala")
+	info, err := os.Lstat(boundary)
+	if err != nil || !info.IsDir() {
+		t.Errorf("%s: %s is not a kept directory (info = %v, err = %v)", contract, boundary, info, err)
+		return
+	}
+	requireDirEntries(t, contract, boundary, nil)
 }
 
 // cleanWithSwapAtLoad runs `clean` in root with swap performed at the state

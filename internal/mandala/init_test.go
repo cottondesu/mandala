@@ -214,6 +214,12 @@ func TestInitUnsupportedPublicationReportsCauseWithoutNewState(t *testing.T) {
 	requireNoInitPublication(t, root)
 }
 
+// TestInitReportsCommittedStateWhenTempRemovalFails pins the diagnostic for a
+// committed state whose temporary file could not be removed. The temp file is
+// then a second hard link to state.json, and the safety design refuses a state
+// file with more than one link as untrusted: another name could be used to
+// change it. The committed state is read again once the leftover temporary
+// name, documented as user-cleanable, is removed.
 func TestInitReportsCommittedStateWhenTempRemovalFails(t *testing.T) {
 	root := t.TempDir()
 	var temp string
@@ -225,15 +231,21 @@ func TestInitReportsCommittedStateWhenTempRemovalFails(t *testing.T) {
 		},
 	})
 	requireInitDiagnostic(t, err, fmt.Sprintf("mandala: E_IO: state was written but the temporary state file could not be removed: %v\n", os.ErrPermission))
-	loaded, err := Load(root)
-	if err != nil || loaded.Goal != newInitState(t).Goal {
-		t.Fatalf("committed state: goal = %q, err = %v", loaded.Goal, err)
-	}
 	if temp == "" {
 		t.Fatal("removal hook did not run")
 	}
 	if !os.SameFile(snapshotStateFile(t, temp).identity, snapshotStateFile(t, batchStatePath(root)).identity) {
 		t.Fatal("committed state and leftover temp are different files")
+	}
+	if _, err := Load(root); !isProblem(err, "E_STATE_INVALID") {
+		t.Fatalf("Load of a state with a second hard link: err = %v, want E_STATE_INVALID", err)
+	}
+	if err := os.Remove(temp); err != nil {
+		t.Fatalf("remove the leftover temporary state: %v", err)
+	}
+	loaded, err := Load(root)
+	if err != nil || loaded.Goal != newInitState(t).Goal {
+		t.Fatalf("committed state: goal = %q, err = %v", loaded.Goal, err)
 	}
 }
 
