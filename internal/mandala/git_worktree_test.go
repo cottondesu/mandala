@@ -26,7 +26,13 @@ func TestInitNestedProjectIsIgnoredFromWorktreeRoot(t *testing.T) {
 	}
 }
 
-func TestInitLinkedWorktreeUsesGitResolvedExclude(t *testing.T) {
+// TestInitLinkedWorktreeLeavesMainRepositoryExcludeUntouched replaces the
+// baseline contract TestInitLinkedWorktreeUsesGitResolvedExclude, which had
+// init append the rule to the exclude file of the main repository. The Git
+// metadata of a linked worktree cannot be verified as the repository that
+// contains the project, so init no longer writes there; what it does instead
+// is asserted by requireUnverifiedLayoutOutcome.
+func TestInitLinkedWorktreeLeavesMainRepositoryExcludeUntouched(t *testing.T) {
 	root := initFixtureRepository(t, nil)
 	linked := filepath.Join(t.TempDir(), "linked")
 	runFixtureGit(t, root, nil, "worktree", "add", "--quiet", "--detach", linked, "HEAD")
@@ -38,18 +44,20 @@ func TestInitLinkedWorktreeUsesGitResolvedExclude(t *testing.T) {
 	if strings.HasPrefix(excludePath, filepath.Join(linked, ".git")) {
 		t.Fatalf("exclude path was derived from worktree .git path: %q", excludePath)
 	}
-
-	if err := Init(linked, newTestState(t)); err != nil {
+	before, err := os.ReadFile(excludePath)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	requireStateExists(t, linked)
-	if status := runFixtureGit(t, linked, nil, "status", "--porcelain"); status != "" {
-		t.Fatalf("linked worktree is dirty: %q", status)
+	err = Init(linked, newTestState(t))
+
+	requireUnverifiedLayoutOutcome(t, linked, err)
+	after, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	exclude, err := os.ReadFile(excludePath)
-	if err != nil || !strings.Contains(string(exclude), ".mandala/\n") {
-		t.Fatalf("resolved exclude was not updated: %v %q", err, exclude)
+	if string(after) != string(before) {
+		t.Fatalf("main repository exclude changed for a linked worktree: before=%q after=%q", before, after)
 	}
 }
 
@@ -202,7 +210,8 @@ func TestGitExcludeRollbackPreservesConcurrentAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := appendGitExcludeRule(excludePath)
+	repository := retainFixtureRepository(t, root)
+	change, err := repository.appendRule()
 	if err != nil {
 		t.Fatal(err)
 	}

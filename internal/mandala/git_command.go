@@ -13,11 +13,15 @@ import (
 const gitOutputLimit = 32 << 10
 
 type limitedOutput struct {
-	data  []byte
-	limit int
+	data      []byte
+	limit     int
+	truncated bool
 }
 
 func (output *limitedOutput) Write(data []byte) (int, error) {
+	if len(data) > output.limit-len(output.data) {
+		output.truncated = true
+	}
 	remaining := output.limit - len(output.data)
 	if remaining > 0 {
 		if len(data) < remaining {
@@ -33,9 +37,10 @@ func (output *limitedOutput) String() string {
 }
 
 type gitCommandResult struct {
-	stdout   string
-	stderr   string
-	exitCode int
+	stdout          string
+	stderr          string
+	exitCode        int
+	stdoutTruncated bool
 }
 
 func runGitCommand(gitPath, root string, args ...string) (gitCommandResult, error) {
@@ -52,7 +57,11 @@ func runGitCommand(gitPath, root string, args ...string) (gitCommandResult, erro
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	result := gitCommandResult{stdout: stdout.String(), stderr: stderr.String()}
+	result := gitCommandResult{
+		stdout:          stdout.String(),
+		stderr:          stderr.String(),
+		stdoutTruncated: stdout.truncated,
+	}
 	if err == nil {
 		return result, nil
 	}

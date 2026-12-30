@@ -37,22 +37,31 @@ func (f *scriptedRunner) Run(argv []string) ExecResult {
 
 func baseScript() map[string]ExecResult {
 	return map[string]ExecResult{
-		"git rev-parse HEAD":                           {ExitCode: 0, Stdout: []byte(testCandidate + "\n")},
+		"git rev-parse HEAD": {
+			ExitCode: 0, Stdout: []byte(testCandidate + "\n"),
+		},
 		"git status --porcelain --untracked-files=all": {ExitCode: 0},
-		"go version":                                   {ExitCode: 0, Stdout: []byte("go version go1.27.1 darwin/arm64\n")},
-		"go env GOVERSION GOOS GOARCH":                 {ExitCode: 0, Stdout: []byte("go1.27.1\ndarwin\narm64\n")},
+		"go version": {
+			ExitCode: 0, Stdout: []byte("go version go1.27.1 darwin/arm64\n"),
+		},
+		"go env GOVERSION GOOS GOARCH": {
+			ExitCode: 0, Stdout: []byte("go1.27.1\ndarwin\narm64\n"),
+		},
 	}
 }
 
 func newCollector(t *testing.T, r *scriptedRunner) (*Collector, string) {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "evidence")
-	if err := os.Mkdir(out, 0o755); err != nil {
-		t.Fatal(err)
+	requireACLVerifier(t)
+	repo := t.TempDir()
+	out, err := establishOutputDir(filepath.Join(t.TempDir(), "evidence"), repo, outputSetupHooks{})
+	if err != nil {
+		t.Fatalf("establishOutputDir: %v", err)
 	}
+	t.Cleanup(func() { _ = out.Close() })
 	c := &Collector{
-		RepoRoot:      t.TempDir(),
-		OutputDir:     out,
+		RepoRoot:      repo,
+		Output:        out,
 		Candidate:     testCandidate,
 		GoPath:        "go",
 		Runner:        r,
@@ -61,7 +70,7 @@ func newCollector(t *testing.T, r *scriptedRunner) (*Collector, string) {
 		ExpectedMinor: "1.27",
 	}
 	r.c = c
-	return c, out
+	return c, out.path
 }
 
 func readManifest(t *testing.T, dir string) *Manifest {
@@ -280,13 +289,13 @@ func TestRunningPersistedBeforeLaunchAndInterrupted(t *testing.T) {
 		if key != "go vet ./..." {
 			return
 		}
-		summary, err := os.ReadFile(filepath.Join(c.OutputDir, "summary.md"))
+		summary, err := os.ReadFile(filepath.Join(c.Output.path, "summary.md"))
 		if err != nil || !strings.Contains(string(summary), "Release status: RUNNING") {
 			t.Fatalf("mid-run summary = %q, err %v", summary, err)
 		}
 		// Observed while the command is executing: a hard kill at this point
 		// must leave the persisted manifest at RUNNING, never PASS.
-		mid := readManifest(t, c.OutputDir)
+		mid := readManifest(t, c.Output.path)
 		if got := statuses(mid); !equal(got, []string{"PASS", "PASS", "PASS", "RUNNING", "NOT_RUN", "NOT_RUN"}) {
 			t.Fatalf("mid-run manifest statuses = %v, want cmd4 RUNNING", got)
 		}

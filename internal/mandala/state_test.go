@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+// saveThroughProject writes s the way the CLI does: through one project
+// handle, opened, saved and closed.
+func saveThroughProject(t *testing.T, root string, s State) error {
+	t.Helper()
+	p, err := selectExactProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	return p.save(s)
+}
+
 func TestProjectRootFindsNearestAncestor(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".mandala"), 0700); err != nil {
@@ -16,13 +28,17 @@ func TestProjectRootFindsNearestAncestor(t *testing.T) {
 	if err := os.MkdirAll(sub, 0700); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ProjectRoot(sub, "")
+	selected, err := selectProject(sub, "")
 	want, err2 := filepath.EvalSymlinks(root)
 	if err2 != nil {
 		t.Fatal(err2)
 	}
-	if err != nil || got != want {
-		t.Fatalf("root = %q, err = %v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer selected.Close()
+	if got := selected.root; got != want {
+		t.Fatalf("root = %q, want %q", got, want)
 	}
 }
 
@@ -67,7 +83,7 @@ func TestSaveReplacesCompleteJSON(t *testing.T) {
 	if err := s.Add("a", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(root, s); err != nil {
+	if err := saveThroughProject(t, root, s); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := Load(root)
@@ -111,6 +127,10 @@ func TestCleanPreservesUnrelatedFileAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestCleanRemovesEmptyOwnedDirectory keeps its ID from the earlier contract,
+// under which clean removed an empty .mandala. clean now removes only the
+// verified state file and keeps the empty boundary in place (OD-1), so the
+// directory remains and holds nothing.
 func TestCleanRemovesEmptyOwnedDirectory(t *testing.T) {
 	root := t.TempDir()
 	s, _ := NewState("goal")
@@ -120,8 +140,9 @@ func TestCleanRemovesEmptyOwnedDirectory(t *testing.T) {
 	if err := Clean(root, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".mandala")); !os.IsNotExist(err) {
-		t.Fatalf("empty directory remains: %v", err)
+	entries, err := os.ReadDir(filepath.Join(root, ".mandala"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("kept boundary entries = %v, err = %v", entries, err)
 	}
 }
 
@@ -139,7 +160,7 @@ func TestSaveFailurePreservesExistingState(t *testing.T) {
 	if err := s.Add("bad.nested", false); err == nil {
 		t.Fatal("missing parent accepted")
 	}
-	if err := Save(root, State{SchemaVersion: 1, Goal: "", Cells: []Cell{}}); err == nil {
+	if err := saveThroughProject(t, root, State{SchemaVersion: 1, Goal: "", Cells: []Cell{}}); err == nil {
 		t.Fatal("invalid save accepted")
 	}
 	after, err := os.ReadFile(statePath)
@@ -187,10 +208,12 @@ func TestProjectRootDoesNotSkipBrokenNearestProject(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(sub, ".mandala"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	project, err := ProjectRoot(sub, "")
+	selected, err := selectProject(sub, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	project := selected.root
+	selected.Close()
 	if _, err := Load(project); err == nil {
 		t.Fatal("broken nearest project was skipped")
 	}
@@ -261,11 +284,12 @@ func TestPinnedStateDirectoryDoesNotFollowReplacementSymlink(t *testing.T) {
 	if err := Init(root, s); err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := openMandalaDirectory(root)
+	selected, err := selectExactProject(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pinned.Close()
+	defer selected.Close()
+	pinned := selected.dir
 	statePath := filepath.Join(root, ".mandala", "state.json")
 	original, err := os.ReadFile(statePath)
 	if err != nil {
@@ -286,7 +310,7 @@ func TestPinnedStateDirectoryDoesNotFollowReplacementSymlink(t *testing.T) {
 	if err := s.Add("security", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeState(pinned, s, true); err != nil {
+	if err := writeState(pinned, s, nil); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(otherState)

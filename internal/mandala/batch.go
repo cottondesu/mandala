@@ -13,13 +13,10 @@ import (
 // batchResultVersion is the schema version of the batch output contract.
 const batchResultVersion = 1
 
-// Test seams: batchOpenInputFile is the data open that runs after the input
-// identity snapshot, so tests can replace the file in between, and batchSave
-// lets tests count Save calls. Both default to the real implementations.
-var (
-	batchOpenInputFile = openBatchInputFile
-	batchSave          = Save
-)
+// Test seam: batchOpenInputFile is the data open that runs after the input
+// identity snapshot, so tests can replace the file in between. It defaults to
+// the real implementation. The save of a batch apply goes through saveState.
+var batchOpenInputFile = openBatchInputFile
 
 // BatchOperation is one parsed batch input operation.
 type BatchOperation struct {
@@ -166,7 +163,8 @@ func diffStates(before, after State) []CellChange {
 // executeBatch is the CLI adapter for the batch command. It owns flag
 // parsing, bounded input reading, project resolution, state load and save,
 // and result rendering. Output is returned buffered until those stages succeed.
-func executeBatch(args []string, start, project string, stdin io.Reader) (string, int, error) {
+// The batch input is read and validated before the project is resolved.
+func executeBatch(args []string, start projectStart, project string, stdin io.Reader) (string, int, error) {
 	flags := flag.NewFlagSet("batch", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var file string
@@ -193,7 +191,7 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 	if file == "" {
 		return "", 0, problem("E_USAGE", "batch requires --file")
 	}
-	data, err := readBatchInput(file, start, stdin)
+	data, err := readBatchInput(file, start.path, stdin)
 	if err != nil {
 		return "", 0, err
 	}
@@ -204,11 +202,17 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 	if err != nil {
 		return "", 0, err
 	}
-	root, err := ProjectRoot(start, project)
+	// The batch input is judged first; then the platform judges whether the
+	// project selection can be verified at all, before any project is opened.
+	if err := validateProjectStart(start, project); err != nil {
+		return "", 0, err
+	}
+	p, err := selectProjectAt(start, project)
 	if err != nil {
 		return "", 0, err
 	}
-	original, err := Load(root)
+	defer p.Close()
+	original, err := p.load()
 	if err != nil {
 		return "", 0, err
 	}
@@ -225,7 +229,7 @@ func executeBatch(args []string, start, project string, stdin io.Reader) (string
 		return output, 0, nil
 	}
 	if result.Changed {
-		if err := batchSave(root, work); err != nil {
+		if err := saveState(p, work); err != nil {
 			return "", 0, err
 		}
 	}
